@@ -7,6 +7,11 @@
 // 各ファイルで宣言した変数・関数は、他のファイルからそのまま参照できる。
 // =====================================================================
 
+// 件数欄に出す「読み込み中...」の表示。起動時の枠（03_api_auth.js の enterBootState / leaveBootState）でも、
+// 案件データの読み込み中（下の loadAllRecordsInBackground）でも、同じ表示を使う。
+// ※ 完了時の消去は「読み込み中」を含むかで判定するため、文言を変えるときは、含めたままにすること。
+const LOADING_MESSAGE_HTML = '<span style="color:#94a3b8;">読み込み中...</span>';
+
 // 案件データ（loadAllRecords）をバックグラウンドで読み込む。
 // 完了するとallRecordsCacheにセットされ、以後の検索で使われる。
 // 既に読み込み中の場合は、そのPromiseをそのまま返す（二重読み込み防止）。
@@ -14,7 +19,7 @@ function loadAllRecordsInBackground() {
   if (recordsLoadingPromise) return recordsLoadingPromise;
   const countDiv = document.getElementById("searchCount");
   if (countDiv && !countDiv.innerHTML) {
-    countDiv.innerHTML = '<span style="color:#94a3b8;">案件データを読み込み中...</span>';
+    countDiv.innerHTML = LOADING_MESSAGE_HTML;
   }
   recordsLoadingPromise = Api.loadAllRecords({ trigger: "startup" })
     .then(records => {

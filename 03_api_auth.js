@@ -12,7 +12,11 @@
 //     一覧の読み込み中のカード）だけを先に出す。この間は操作できない状態にする（inert）。
 //   どちらも、認証は loadAppDataMaster の1回で行う（トークン検証とマスタ取得を兼ねる）。
 //   ※ 先に出すのは枠だけ。ユーザー名・マスタ（発注元などの選択肢）は、サーバーの応答（認証済み）を受けてから表示する。
-//   ※ 案件データ（一覧）は、これまでどおり認証後に裏で読み込む。端末に保存して先に見せることはしない。
+//   ※ 案件データ（一覧）の読み込みは、保存済みのトークンでの起動では、認証と同時に始める（待ち時間を短くするため）。
+//     サーバーは、案件データの要求でもトークンを検証する。無効なら、データは返らない。
+//     受け取ったデータはメモリに置くだけで、認証が通る（操作できる状態になる）まで、画面には出さない。
+//     ログインボタンからの起動は、ID・パスワードの認証が2回走らないよう、認証が済んでから始める。
+//     端末に保存して先に見せることはしない。
 // =====================================================================
 
 // 利用中にログインの有効期限が切れた・無効化された場合の処理。
@@ -266,14 +270,16 @@ function enterBootState() {
   const mainApp = document.getElementById("mainApp");
   mainApp.classList.add("app-booting");
   mainApp.setAttribute("inert", "");
-  document.getElementById("searchCount").innerHTML = '<span style="color:#94a3b8;">読み込み中...</span>';
+  document.getElementById("searchCount").innerHTML = LOADING_MESSAGE_HTML; // 05_search.js の共通の表示
   document.getElementById("results").innerHTML = buildBootSkeletonCardsHtml();
   mainApp.style.display = "block";
 }
 
 /**
  * 認証が済んだので、操作できる状態に戻す。
- * 一覧の領域と件数欄は、空に戻す（案件データの読み込み中の表示は、loadAllRecordsInBackground が出す）。
+ * ・一覧の領域は、空に戻す（一覧は、これまでどおり検索ボタンで表示する）
+ * ・件数欄：案件データがまだ読み込み中なら「読み込み中...」を残す（完了時に loadAllRecordsInBackground が消す）。
+ *   読み込み済みなら空にする。読み込みに失敗していた場合の案内は、そのまま残す
  * 枠を先に出していないとき（ログインボタンからの起動）は、何もしない。
  */
 function leaveBootState() {
@@ -282,7 +288,13 @@ function leaveBootState() {
   mainApp.classList.remove("app-booting");
   mainApp.removeAttribute("inert");
   document.getElementById("results").innerHTML = "";
-  document.getElementById("searchCount").innerHTML = "";
+
+  const countDiv = document.getElementById("searchCount");
+  if (recordsLoadingPromise) {
+    countDiv.innerHTML = LOADING_MESSAGE_HTML;
+  } else if (countDiv.innerHTML.includes("読み込み中")) {
+    countDiv.innerHTML = "";
+  }
 }
 
 /** 起動時の認証に失敗したとき。先に出した枠を片付けて、非表示に戻す */
@@ -300,6 +312,12 @@ async function initializeApp(isLoginAttempt = false) {
     document.getElementById("loaderText").textContent = "ログイン認証中...";
   } else {
     enterBootState(); // 通常は DOMContentLoaded で出し済み。他から呼ばれた場合に備えて、ここでも確実に出す
+    // 保存済みのトークンでの起動：認証（下の loadAppDataMaster）と同時に、案件データの読み込みも始める。
+    // ・案件データの要求でも、サーバーがトークンを検証する。無効なら、データは返らずエラーになる
+    // ・受け取ったデータは allRecordsCache に置くだけ。認証が通るまで、画面には出さない（枠は inert のまま）
+    // ・認証に失敗したときは、画面を再読み込みするため、受け取ったデータは残らない
+    // ・失敗は loadAllRecordsInBackground の中でログ・件数欄に出すため、ここでは握りつぶす（未処理のエラーにしない）
+    loadAllRecordsInBackground().catch(() => {});
   }
   try {
     // ① まずログイン認証を兼ねるマスタデータ取得のみを待つ。ここが通ればログイン成功。
@@ -329,7 +347,6 @@ async function initializeApp(isLoginAttempt = false) {
 
     // ② 認証が完了した時点で、案件データの読み込み完了を待たずにすぐメイン画面を表示する
     loader.style.display = "none";
-    leaveBootState(); // 保存済みのトークンでの起動なら、先に出していた枠を、操作できる状態に戻す
     document.getElementById("mainApp").style.display = "block";
     isAppInitialized = true; // 以後の認証エラーは、handleAuthExpired で処理する
     // ログインが成功してメイン画面が出たら、ユーザー表示ラベル（兼ログアウトボタン）を表示する
@@ -340,8 +357,14 @@ async function initializeApp(isLoginAttempt = false) {
     await DraftStore.loadAll();
     await SyncQueue.loadAll();
 
+    // 保存済みのトークンでの起動なら、先に出していた枠を、操作できる状態に戻す。
+    // 端末内のデータを読み込んだ後に戻すのは、案件データが先に届いていても、一覧の描画（検索）がそれより前に動かないようにするため
+    leaveBootState();
+
     // ③ 案件データはメイン画面表示をブロックせず、裏側で読み込む
-    loadAllRecordsInBackground();
+    //    保存済みのトークンでの起動では、認証と同時に読み込みを始めている（上記）。
+    //    ログインボタンからの起動は、ID・パスワードの認証が2回走らないよう、認証が済んでから始める
+    if (isLoginAttempt) loadAllRecordsInBackground().catch(() => {});
     SyncQueue.kick(); // 未送信のデータがあれば、続きから送る
 
   } catch (err) {
