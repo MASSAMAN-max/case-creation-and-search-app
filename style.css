@@ -453,6 +453,26 @@ input:focus, select:focus, textarea:focus { border-color: var(--primary); outlin
 /* ローディング：テキストのパルスアニメーション */
 @keyframes pulseText { 0%, 100% { opacity: 0.6; } 50% { opacity: 1; } }
 
+/* ---- 起動時（保存済みのログインがあるとき）の、読み込み中の表示（03_api_auth.js の enterBootState） ---- */
+@keyframes skeletonPulse { 0%, 100% { opacity: 0.5; } 50% { opacity: 1; } }
+
+/* 認証が済むまでは操作できない（03_api_auth.js が inert も付ける。inert に未対応のブラウザでも、タップは無効にする） */
+#mainApp.app-booting { pointer-events: none; user-select: none; }
+
+/* 一覧の領域に出す「読み込み中のカード」。大きさは、一覧のカード（.result-item）に近づけている */
+.skeleton-card {
+  display: flex; flex-direction: column; gap: 12px; padding: 18px 16px; margin-bottom: 18px;
+  background: #f8fafc; border: 1px solid #e2e8f0; border-left: 6px solid #cbd5e1; border-radius: 12px;
+}
+.skeleton-bar { height: 14px; border-radius: 7px; background: #e2e8f0; animation: skeletonPulse 1.4s ease-in-out infinite; }
+.skeleton-bar-title { width: 55%; }
+.skeleton-bar-sub { width: 80%; height: 12px; }
+
+/* 動きを減らす設定の端末では、点滅させない */
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-bar { animation: none; }
+}
+
 /* 案件リストを最新に更新するボタン（ログインユーザー表示の左隣）。
    右寄せはこのボタンが担当し、続くログアウトボタンの margin-left: auto と合わせて2つが右端に並ぶ。 */
 .refresh-records-btn {
