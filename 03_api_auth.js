@@ -5,6 +5,14 @@
 // ページ読み込み時の起動処理（DOMContentLoaded）もここにある。
 // 読み込み順：index.html の <script> タグの順（01 → 07）。通常の<script>のため、
 // 各ファイルで宣言した変数・関数は、他のファイルからそのまま参照できる。
+//
+// 【起動時の表示（2通り）】
+//   ・ログインボタンを押したとき … 全画面の「ログイン認証中...」を出す（従来どおり）。
+//   ・保存済みのログイントークンで起動したとき … 全画面のローダーは出さず、画面の枠（ヘッダー・検索欄・
+//     一覧の読み込み中のカード）だけを先に出す。この間は操作できない状態にする（inert）。
+//   どちらも、認証は loadAppDataMaster の1回で行う（トークン検証とマスタ取得を兼ねる）。
+//   ※ 先に出すのは枠だけ。ユーザー名・マスタ（発注元などの選択肢）は、サーバーの応答（認証済み）を受けてから表示する。
+//   ※ 案件データ（一覧）は、これまでどおり認証後に裏で読み込む。端末に保存して先に見せることはしない。
 // =====================================================================
 
 // 利用中にログインの有効期限が切れた・無効化された場合の処理。
@@ -155,9 +163,11 @@ function openShareApp(shareToken, shareAppDomain) {
 }
 
 document.addEventListener("DOMContentLoaded", async () => {
+  // 保存済みのトークンがあるときは、画面の枠を先に出す（/api/config の取得を待つ間も、白い画面にしないため）
+  const savedToken = localStorage.getItem('app_login_token');
+  if (savedToken) enterBootState();
   await fetchAppEnvConfig();
   initializeInspectionTimeSelects();
-  const savedToken = localStorage.getItem('app_login_token');
   if (savedToken) {
     initializeApp();
   } else {
@@ -201,7 +211,7 @@ async function handleLoginSubmit(e) {
   sessionStorage.setItem('app_login_id', id);
   sessionStorage.setItem('app_login_password', pw);
   document.getElementById("loginScreen").style.display = "none";
-  await initializeApp();
+  await initializeApp(true); // ログインボタンからの起動：全画面の「ログイン認証中...」を出す
 }
 
 // =================================================================
@@ -231,10 +241,66 @@ function applySharedMasterData(data) {
   MEDIA_LINK_MAP_FRONT = (data.mediaLinkMap && typeof data.mediaLinkMap === 'object') ? data.mediaLinkMap : {};
 }
 
-async function initializeApp() {
+// =================================================================
+// 起動時の「枠だけ先に表示」（保存済みのトークンで起動したとき）
+// -----------------------------------------------------------------------
+// ・操作できないよう inert を付ける（キーボード操作・タップとも無効。認証前に、検索などが動かないようにするため）
+// ・ユーザー名のボタン（userLogoutLabel）は、認証が済むまで、これまでどおり非表示のまま
+// ・一覧の領域には、読み込み中のカードを出す。認証後は空に戻す（一覧は、これまでどおり検索ボタンで表示する）
+// =================================================================
+
+// 起動時に先に出す、読み込み中のカードの数
+const BOOT_SKELETON_CARD_COUNT = 3;
+
+/** 一覧の領域に出す「読み込み中のカード」のHTMLを作る */
+function buildBootSkeletonCardsHtml() {
+  const cardHtml = '<div class="skeleton-card" aria-hidden="true">'
+    + '<div class="skeleton-bar skeleton-bar-title"></div>'
+    + '<div class="skeleton-bar skeleton-bar-sub"></div>'
+    + '</div>';
+  return cardHtml.repeat(BOOT_SKELETON_CARD_COUNT);
+}
+
+/** 画面の枠だけを先に出す。2回呼んでも、同じ状態になる */
+function enterBootState() {
+  const mainApp = document.getElementById("mainApp");
+  mainApp.classList.add("app-booting");
+  mainApp.setAttribute("inert", "");
+  document.getElementById("searchCount").innerHTML = '<span style="color:#94a3b8;">読み込み中...</span>';
+  document.getElementById("results").innerHTML = buildBootSkeletonCardsHtml();
+  mainApp.style.display = "block";
+}
+
+/**
+ * 認証が済んだので、操作できる状態に戻す。
+ * 一覧の領域と件数欄は、空に戻す（案件データの読み込み中の表示は、loadAllRecordsInBackground が出す）。
+ * 枠を先に出していないとき（ログインボタンからの起動）は、何もしない。
+ */
+function leaveBootState() {
+  const mainApp = document.getElementById("mainApp");
+  if (!mainApp.classList.contains("app-booting")) return;
+  mainApp.classList.remove("app-booting");
+  mainApp.removeAttribute("inert");
+  document.getElementById("results").innerHTML = "";
+  document.getElementById("searchCount").innerHTML = "";
+}
+
+/** 起動時の認証に失敗したとき。先に出した枠を片付けて、非表示に戻す */
+function abortBootState() {
+  leaveBootState();
+  document.getElementById("mainApp").style.display = "none";
+}
+
+// isLoginAttempt … ログインボタンから呼ぶときだけ true（全画面の「ログイン認証中...」を出す）。
+//                  保存済みのトークンでの起動は false（枠だけ先に表示し、全画面のローダーは出さない）
+async function initializeApp(isLoginAttempt = false) {
   const loader = document.getElementById("initLoader");
-  loader.style.display = "flex";
-  document.getElementById("loaderText").textContent = "ログイン認証中...";
+  if (isLoginAttempt) {
+    loader.style.display = "flex";
+    document.getElementById("loaderText").textContent = "ログイン認証中...";
+  } else {
+    enterBootState(); // 通常は DOMContentLoaded で出し済み。他から呼ばれた場合に備えて、ここでも確実に出す
+  }
   try {
     // ① まずログイン認証を兼ねるマスタデータ取得のみを待つ。ここが通ればログイン成功。
     const data = await Api.loadAppDataMaster();
@@ -263,6 +329,7 @@ async function initializeApp() {
 
     // ② 認証が完了した時点で、案件データの読み込み完了を待たずにすぐメイン画面を表示する
     loader.style.display = "none";
+    leaveBootState(); // 保存済みのトークンでの起動なら、先に出していた枠を、操作できる状態に戻す
     document.getElementById("mainApp").style.display = "block";
     isAppInitialized = true; // 以後の認証エラーは、handleAuthExpired で処理する
     // ログインが成功してメイン画面が出たら、ユーザー表示ラベル（兼ログアウトボタン）を表示する
@@ -278,8 +345,9 @@ async function initializeApp() {
     SyncQueue.kick(); // 未送信のデータがあれば、続きから送る
 
   } catch (err) {
-    // 1. ローダーを非表示にする
+    // 1. ローダーと、先に出していた画面の枠を非表示にする
     loader.style.display = "none";
+    abortBootState();
     // 2. await を使ってユーザーがOKを押すのを待つ
     await Swal.fire({
       title: err.code === 'AUTH_EXPIRED' ? '再ログインが必要です' : 'ログインに失敗しました。',
