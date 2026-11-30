@@ -537,7 +537,7 @@ window.removeEditWorkField = function(recordNo, removedIndex) {
 };
 
 // 新規登録モーダル初期展開
-window.openCreateModal = function() {
+window.openCreateModal = function(prefill) {
   document.getElementById("createModal").style.display = "flex";
   // モーダル本体を必ず一番上からスタートさせる（前回のスクロール位置を引き継がない）
   const modalBody = document.getElementById("createModalBody");
@@ -578,12 +578,93 @@ window.openCreateModal = function() {
   document.getElementById("newClientInputGroup").style.display = "none";
   document.getElementById("newStaffInputGroup").style.display = "none";
 
-  // 前回の入力途中の内容があれば、復元する（08_draft_store.js）。フォームの初期化がすべて終わってから呼ぶこと
-  DraftStore.attachCreateForm();
+  if (prefill) {
+    // 案件コピー：入力途中データの復元はせず、空のフォームを「元の値」として記録してから、コピー内容を反映する
+    DraftStore.attachCreateForm({ skipRestore: true });
+    applyCreatePrefill(prefill);
+  } else {
+    // 前回の入力途中の内容があれば、復元する（08_draft_store.js）。フォームの初期化がすべて終わってから呼ぶこと
+    DraftStore.attachCreateForm();
+  }
 
   // 外部データの貼り付け連携：このモーダルを開いている間だけ有効化する
   window.addEventListener('paste', handleProjectPaste);
 };
+
+// =================================================================
+// 案件コピー（案件一覧の「案件コピー」ボタン）
+// -----------------------------------------------------------------
+// 一覧に読み込み済みの案件データ（allRecordsCache）から、次の項目だけを新規登録画面へ反映する。
+//   受注媒体・案件種別・発注元・案件名・施主名・施主名よみ・現場住所・現場緯度経度・
+//   駐車場住所・駐車場緯度経度・延床面積・キーBOX・担当者・連絡先
+// 工事セット・日付・システムID・メールID・添付ファイルはコピーしない。
+// 登録（handleCreateSubmit）は通常の新規登録と同じ経路のため、サーバー側の変更は不要。
+// =================================================================
+window.copyRecord = function(recordNo) {
+  const record = (allRecordsCache || []).find(r => String(r.No) === String(recordNo));
+  if (!record) {
+    Swal.fire({ icon: 'error', title: 'コピーできません', text: '案件データが見つかりません。一覧を更新してからもう一度お試しください。', confirmButtonText: '了解' });
+    return;
+  }
+  // 新規登録画面に入力途中の内容がある場合は、置き換えてよいか確認する
+  if (DraftStore.hasDraft('create') &&
+      !window.confirm("新規登録の入力途中の内容があります。コピーした内容で置き換えますか？")) {
+    return;
+  }
+  const prefill = {};
+  ["受注媒体", "案件種別", "発注元", "案件名", "施主名", "施主名よみ", "現場住所", "現場緯度経度",
+   "駐車場住所", "駐車場緯度経度", "延床面積", "キーBOX", "担当者", "連絡先"].forEach(k => {
+    const v = record[k];
+    prefill[k] = (v === undefined || v === null || v === "undefined" || v === "null") ? "" : String(v);
+  });
+  openCreateModal(prefill);
+};
+
+// セレクトに値を設定する。選択肢に無い値は追加してから選択する（「(新規…)」の手前に挿入）
+function setSelectValueWithFallback_(selectEl, value) {
+  if (!selectEl || !value) return;
+  if (!Array.from(selectEl.options).some(o => o.value === value)) {
+    const opt = document.createElement("option");
+    opt.value = value;
+    opt.textContent = value;
+    const newOpt = Array.from(selectEl.options).find(o => o.value.indexOf("(新規") === 0);
+    selectEl.insertBefore(opt, newOpt || null);
+  }
+  selectEl.value = value;
+}
+
+// openCreateModal の初期化が済んだあとに、コピー内容を新規登録フォームへ反映する
+function applyCreatePrefill(p) {
+  const el = (id) => document.getElementById(id);
+  const setText = (id, v) => { const e = el(id); if (e) e.value = v || ""; };
+
+  setSelectValueWithFallback_(el("addMediaSelect"), p["受注媒体"]);
+  setSelectValueWithFallback_(el("addProjectTypeSelect"), p["案件種別"]);
+
+  // 発注元 → 担当者の順（発注元を変えると担当者の選択肢が作り直されるため）
+  setSelectValueWithFallback_(el("addClientSelect"), p["発注元"]);
+  updateManagersByClient(p["発注元"], "addStaffSelect");
+  setSelectValueWithFallback_(el("addStaffSelect"), p["担当者"]);
+
+  setText("project_name", p["案件名"]);
+  setText("client_name", p["施主名"]);
+  setText("client_name_yomi", p["施主名よみ"]);
+  setText("address", p["現場住所"]);
+  setText("Latitude_longitude", p["現場緯度経度"]);
+  setText("parking_address", p["駐車場住所"]);
+  setText("parking_latlng", p["駐車場緯度経度"]);
+  setText("room_area", p["延床面積"]);
+  setText("key_box", p["キーBOX"]);
+  setText("addPhoneInput", p["連絡先"]); // 担当者の選択による自動入力は行わず、コピー元の値をそのまま入れる
+
+  // 駐車場情報に値がある場合は、折りたたみを開いておく
+  if (p["駐車場住所"] || p["駐車場緯度経度"]) {
+    const summary = document.querySelector("#createProjectForm .inner-accordion-summary");
+    const parkingHeader = Array.from(document.querySelectorAll("#createProjectForm .inner-accordion-summary"))
+      .find(s => s.textContent.indexOf("駐車場情報") !== -1) || summary;
+    if (parkingHeader) toggleInnerAccordion(parkingHeader);
+  }
+}
 
 window.closeCreateModal = function() {
   document.getElementById("createModal").style.display = "none";
