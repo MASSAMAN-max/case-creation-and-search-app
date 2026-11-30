@@ -320,13 +320,17 @@ const DraftStore = (function () {
   // ---------------------------------------------------------------
   // 新規登録モーダル：openCreateModal() の最後に呼ぶ
   // ---------------------------------------------------------------
-  function attachCreateForm() {
+  function attachCreateForm(options) {
     const form = document.getElementById("createProjectForm");
     if (!form) return;
     contexts.set("create", { root: form, baseline: collectState(form), checkBase: false });
 
+    // 案件コピー：既存の入力途中データは復元せず破棄する（呼び出し側で、置き換えの確認済み）
+    if (options && options.skipRestore) { discardQuietly("create"); return; }
+
     const saved = cache.get("create");
     if (!saved) return;
+    // （以下は変更なし）
 
     // 新規登録は「新しく入力したい」場合もあるため、確認してから復元する
     // （モーダルの表示順が高く、SweetAlert2が隠れてしまうため、標準のconfirmを使う）
@@ -364,6 +368,7 @@ const DraftStore = (function () {
     loadAll: loadAll,
     attachEditForm: attachEditForm,
     attachCreateForm: attachCreateForm,
+    hasDraft: key => cache.has(key),
     remove: remove,
     clearAll: clearAll,
     flushAll: flushAll
