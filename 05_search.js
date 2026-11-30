@@ -568,12 +568,14 @@ function renderCurrentResultsPage() {
           <div id="fileList_${record.No}" style="margin-top:10px;"></div>
         </div>
 
-        <div style="display:flex; gap:10px; margin-top:20px;">
+        <div style="display:flex; gap:10px; margin-top:20px; flex-wrap:wrap;">
           <button class="btn btn-success" onclick="saveRecord('${record.No}', ${record.rowNumber}, this)" style="padding: 10px 24px;">
-            <span class="material-symbols-outlined">cloud_sync</span> 更新して保存
+            <span class="material-symbols-outlined">cloud_sync</span> 更新保存
+          </button>
+          <button type="button" class="btn btn-primary" onclick="copyRecord('${record.No}')" style="padding: 10px 24px;">
+            <span class="material-symbols-outlined">content_copy</span> 案件コピー
           </button>
         </div>
-      </div>
     `;
     container.appendChild(item);
 
