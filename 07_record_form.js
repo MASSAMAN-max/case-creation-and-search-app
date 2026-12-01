@@ -620,6 +620,56 @@ window.copyRecord = function(recordNo) {
   openCreateModal(prefill);
 };
 
+// 案件削除（管理者のみ。サーバー側でも管理者かどうかを確認している）
+window.deleteRecord = async function(recordNo, rowNumber, btnEl) {
+  if (!appConfig || !appConfig.isAdmin) return;
+  const record = (allRecordsCache || []).find(r => String(r.No) === String(recordNo));
+  const caseName = record ? record["案件名"] : "";
+
+  const confirmed = await Swal.fire({
+    icon: 'warning',
+    title: '案件を削除しますか？',
+    html: `<div style="text-align:left; font-size:15px;">
+             <strong>No.${escapeHtml(recordNo)}　${escapeHtml(caseName)}</strong><br><br>
+             ・カレンダーの予定をすべて削除します。<br>
+             ・案件は一覧に表示されなくなり、編集もできなくなります。<br>
+             <small style="color:#64748b;">※ 現時点では、添付フォルダ・見積書・ファイル管理の連携削除は行いません。</small><br><br>
+             確認のため、案件No（${escapeHtml(recordNo)}）を入力してください。
+           </div>`,
+    input: 'text',
+    showCancelButton: true,
+    confirmButtonColor: '#ef4444',
+    confirmButtonText: '削除する',
+    cancelButtonText: 'やめる',
+    inputValidator: (v) => String(v).trim() === String(recordNo) ? undefined : '案件Noが一致しません。'
+  });
+  if (!confirmed.isConfirmed) return;
+
+  if (btnEl) btnEl.disabled = true;
+  const loader = document.getElementById("initLoader");
+  loader.style.display = "flex";
+  document.getElementById("loaderText").textContent = "案件を削除中...";
+
+  try {
+    await Api.deleteRecord(rowNumber, recordNo);
+    loader.style.display = "none";
+    DraftStore.remove('edit:' + recordNo);
+    allRecordsCache = (allRecordsCache || []).filter(r => String(r.No) !== String(recordNo));
+    search(false); // 現在の検索条件のまま、一覧を描き直す
+    showToast(`No.${recordNo} を削除しました。`);
+  } catch (err) {
+    loader.style.display = "none";
+    if (btnEl) btnEl.disabled = false;
+    console.error("❌ 案件削除エラー:", err);
+    Swal.fire({
+      icon: 'error',
+      title: '削除できませんでした',
+      html: `<strong>${escapeHtml(err.message)}</strong>`,
+      confirmButtonText: '了解'
+    });
+  }
+};
+
 // セレクトに値を設定する。選択肢に無い値は追加してから選択する（「(新規…)」の手前に挿入）
 function setSelectValueWithFallback_(selectEl, value) {
   if (!selectEl || !value) return;
