@@ -580,6 +580,7 @@ function renderCurrentResultsPage() {
             <span class="material-symbols-outlined">delete</span> 案件削除
           </button>` : ""}
         </div>
+      </div>
     `;
     container.appendChild(item);
 

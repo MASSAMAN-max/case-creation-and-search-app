@@ -330,7 +330,6 @@ const DraftStore = (function () {
 
     const saved = cache.get("create");
     if (!saved) return;
-    // （以下は変更なし）
 
     // 新規登録は「新しく入力したい」場合もあるため、確認してから復元する
     // （モーダルの表示順が高く、SweetAlert2が隠れてしまうため、標準のconfirmを使う）
