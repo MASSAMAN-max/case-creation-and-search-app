@@ -575,6 +575,10 @@ function renderCurrentResultsPage() {
           <button type="button" class="btn btn-primary" onclick="copyRecord('${record.No}')" style="padding: 10px 24px;">
             <span class="material-symbols-outlined">content_copy</span> 案件コピー
           </button>
+          ${(appConfig && appConfig.isAdmin) ? `
+          <button type="button" class="btn" onclick="deleteRecord('${record.No}', ${record.rowNumber}, this)" style="padding: 10px 24px; background:#ef4444; color:#fff;">
+            <span class="material-symbols-outlined">delete</span> 案件削除
+          </button>` : ""}
         </div>
     `;
     container.appendChild(item);
