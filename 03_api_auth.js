@@ -126,7 +126,8 @@ const Api = {
   createRecordSheetOnly: (fData, requestId) => apiCall("createRecordSheetOnly", { fData, requestId }),
   updateRecordSheetOnly: (fData, rNum, expectedNo, requestId) => apiCall("updateRecordSheetOnly", { fData, rNum, expectedNo, requestId }),
   processBackgroundTasks: (fData, rNum, flags, expectedNo, requestId) => apiCall("processBackgroundTasks", { fData, rNum, flags, expectedNo, requestId }),
-
+  deleteRecord: (rNum, expectedNo) => apiCall("deleteRecord", { rNum, expectedNo }),
+  
   // ---- 添付ファイル（チャンク分割アップロード） ----
   uploadbox: (rowNumber, filesData) => apiCall("uploadbox", { rowNumber, filesData }),
   // uploadId：ファイルごとにフロントが発行し、再送・再開でも同じ値を送る（省略時はサーバーが発行）
