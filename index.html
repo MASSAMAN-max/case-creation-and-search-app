@@ -94,10 +94,16 @@
         <div style="font-size: 22px; font-weight: bold; color: #1e293b; display:flex; align-items:center; gap:8px;">
           <span class="material-symbols-outlined" style="color:var(--primary); font-size:34px;">assignment</span> 案件管理アプリ
         </div>
-        <!-- 新規案件登録ボタン -->
-        <button class="btn btn-success" onclick="openCreateModal()" style="font-size: 18px; padding: 14px 28px;">
-          <span class="material-symbols-outlined">add_circle</span> 新規案件を登録
-        </button>
+        <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+          <!-- 外注費管理（日当制）画面を開くボタン：10_outsource.js -->
+          <button class="btn btn-primary" onclick="openOutsourceScreen()" style="font-size: 18px; padding: 14px 28px;">
+            <span class="material-symbols-outlined">payments</span> 外注費管理
+          </button>
+          <!-- 新規案件登録ボタン -->
+          <button class="btn btn-success" onclick="openCreateModal()" style="font-size: 18px; padding: 14px 28px;">
+            <span class="material-symbols-outlined">add_circle</span> 新規案件を登録
+          </button>
+        </div>
       </div>
     
       <!-- フィルター・検索エリア（常時表示：発注元・キーワードのみ） -->
@@ -456,5 +462,6 @@
   <script src="07_record_form.js"></script>
   <script src="08_draft_store.js"></script>
   <script src="09_sync_queue.js"></script>
+  <script src="10_outsource.js"></script>
 </body>
 </html>

@@ -45,7 +45,9 @@ async function handleAuthExpired(message) {
 //   ・initChunkedUpload … 案件フォルダの確保と、uploadIdの発行だけ
 //   ・uploadChunk       … サーバー側で、同じ番号のチャンクを置き換える作りにしている（05_添付ファイル.js）
 const RETRY_SAFE_ACTIONS = new Set([
-  'loadAppDataMaster', 'loadAllRecords', 'logout', 'initChunkedUpload', 'uploadChunk'
+  'loadAppDataMaster', 'loadAllRecords', 'logout', 'initChunkedUpload', 'uploadChunk',
+  // 外注費管理の読み取り（保存・取消は再送すると二重になり得るため含めない）
+  'outsourceBootstrap', 'outsourceMonthList', 'outsourceFindDays', 'outsourceDayGet', 'outsourceLinkMap'
 ]);
 
 async function apiCall(action, payload = {}, retriesLeft = RETRY_SAFE_ACTIONS.has(action) ? 2 : 0) {
@@ -137,6 +139,16 @@ const Api = {
   uploadChunk: (rowNumber, uploadId, chunkIndex, base64Chunk) => apiCall("uploadChunk", { rowNumber, uploadId, chunkIndex, base64Chunk }),
   finalizeChunkedUpload: (rowNumber, uploadId, totalChunks, fileName, fileType, mimeType) =>
     apiCall("finalizeChunkedUpload", { rowNumber, uploadId, totalChunks, fileName, fileType, mimeType }),
+
+  // ---- 外注費管理（日当制）。GAS側は 13_外注費管理.js ----
+  outsourceBootstrap: () => apiCall("outsourceBootstrap"),
+  outsourceMonthList: (month) => apiCall("outsourceMonthList", { month }),
+  outsourceFindDays: (workerId, date) => apiCall("outsourceFindDays", { workerId, date }),
+  outsourceDayGet: (dayId) => apiCall("outsourceDayGet", { dayId }),
+  // payload：{ dayId, date, category, workerId, fee, payStatus, payDate, note, links, requestId, allowDuplicate, expectedUpdatedAt }
+  outsourceDaySave: (payload) => apiCall("outsourceDaySave", payload),
+  outsourceDayCancel: (dayId, expectedUpdatedAt) => apiCall("outsourceDayCancel", { dayId, expectedUpdatedAt }),
+  outsourceLinkMap: () => apiCall("outsourceLinkMap"),
 };
 
 async function fetchAppEnvConfig() {

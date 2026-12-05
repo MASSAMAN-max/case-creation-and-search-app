@@ -568,12 +568,18 @@ function renderCurrentResultsPage() {
           <div id="fileList_${record.No}" style="margin-top:10px;"></div>
         </div>
 
+        <!-- 外注作業の有無（10_outsource.js が描画。案件別の外注費は表示しない） -->
+        <div class="os-case-info" id="outsourceInfo_${record.No}"></div>
+
         <div style="display:flex; gap:10px; margin-top:20px; flex-wrap:wrap;">
           <button class="btn btn-success" onclick="saveRecord('${record.No}', ${record.rowNumber}, this)" style="padding: 10px 24px;">
             <span class="material-symbols-outlined">cloud_sync</span> 更新保存
           </button>
           <button type="button" class="btn btn-primary" onclick="copyRecord('${record.No}')" style="padding: 10px 24px;">
             <span class="material-symbols-outlined">content_copy</span> 案件コピー
+          </button>
+          <button type="button" class="btn" onclick="openOutsourceFromCase('${record.No}')" style="padding: 10px 24px; background:#f59e0b; color:#fff;">
+            <span class="material-symbols-outlined">payments</span> 外注作業を紐付ける
           </button>
           ${(appConfig && appConfig.isAdmin) ? `
           <button type="button" class="btn" onclick="deleteRecord('${record.No}', ${record.rowNumber}, this)" style="padding: 10px 24px; background:#ef4444; color:#fff;">
@@ -586,6 +592,9 @@ function renderCurrentResultsPage() {
 
     // 工事担当者マルチセレクト（編集フォーム）を記録済みの値で初期化する
     initEditWorkFieldSelections(record);
+
+    // 外注作業の有無を表示する（10_outsource.js。読み込めなくても、カードの表示には影響しない）
+    if (typeof renderCaseOutsourceInfo === 'function') renderCaseOutsourceInfo(String(record.No));
 
     // 新規登録と同じ条件で担当者ドロップダウンを生成・初期化する処理
     const staffSelId = `editStaffSelect_${record.No}`;
