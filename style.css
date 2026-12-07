@@ -838,6 +838,8 @@ body.os-open .swal2-container { z-index: 7000 !important; }
 .os-set-head { display: flex; align-items: flex-start; gap: 8px; }
 .os-set-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; margin-top: 8px; }
 .os-set-field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-weight: bold; color: #334155; }
+/* ラベル（例：外注費（円））と「必須」を、他の入力欄と同じく横並びにする */
+.os-field-label { display: flex; align-items: center; gap: 4px; }
 .os-set-field input { width: 100%; box-sizing: border-box; font-weight: normal; }
 .os-set-wide { grid-column: 1 / -1; }
 .os-link-main { flex: 1; min-width: 0; }

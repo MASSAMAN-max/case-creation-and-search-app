@@ -14,6 +14,14 @@
 //   ① 外注費管理画面（全画面）… 月別の集計と一覧。ヘッダーの「外注費管理」ボタンから開く
 //   ② 入力・編集画面（モーダル）… 作業日・担当者・方式・金額・工事セットの登録。案件カードからも開く
 //
+// 【工事セットの入力（案件管理側で使っていた入力方式を、外注管理に取り入れたもの）】
+//   ・工事内容 … 案件管理と同じマスタのプルダウンから選ぶ（appConfig.workContentList）。
+//                マスタに無い既存の値（移行したデータなど）は、そのまま選択肢に残る。新しい工事内容の登録は、案件管理で行う
+//   ・請求金額・外注費 … 案件別方式のときだけ入力する（カンマ区切り表示）。日当方式では表示しない
+//   ・外注費の自動入力 … 請求金額を入力すると、外注費に「請求金額 × 外注費支払率（端数切り捨て）」が入る。変更もできる。
+//                        支払率は、GASが返す payRate（案件管理リストタブの「外注費支払率」。未設定なら自動入力しない）
+//   ・保存前の確認 … 外注費が標準額と違う工事セットがあれば、確認ダイアログを出す
+//
 // 【一括登録】
 //   新規登録では、外注担当者を複数選べる。選んだ全員に、同じ内容（作業日・方式・金額・工事セット）で登録する。
 //   同じ担当者・同じ作業日の記録が既にある人は、既存を書き換えないよう、登録せずにスキップして結果に表示する。
@@ -48,6 +56,7 @@
 const OutsourceState = {
   bootstrapped: false,   // 担当者一覧などを読み込み済みか
   workers: [],           // 外注担当者（[{id, name}]）。権限「外注」のユーザー
+  payRate: null,         // 外注費支払率（例：0.7）。未設定・不正なら null（外注費の自動入力と確認をしない）
   month: '',             // 表示中の月（yyyy-MM）
   monthData: null,       // 月別一覧のGAS応答（days／summary／byWorker／byPayDate）
   filter: { workerId: '', payStatus: '' }, // 一覧の絞り込み（画面上だけで行う）
@@ -131,6 +140,18 @@ function osGetUsedSlots(record) {
 function osToInt(value) {
   const s = String(value == null ? '' : value).trim();
   return /^\d+$/.test(s) ? Number(s) : null;
+}
+
+/**
+ * 請求金額（数字だけの文字列）から、外注費の標準額（請求金額 × 外注費支払率、端数切り捨て）を返す。
+ * 請求金額が空、または支払率が未設定なら ""。
+ * 小数の計算誤差（例：0.7 × 30 が 20.999… になる）で1円少なくならないよう、整数（BigInt）で計算する。
+ * 支払率は小数第6位まで有効（0.7 → 700000 / 1000000）。BigInt の割り算は、正の数では切り捨てになる
+ */
+function osCalcStandardFee(billingDigits) {
+  const rate = OutsourceState.payRate;
+  if (!billingDigits || rate === null) return '';
+  return String(BigInt(billingDigits) * BigInt(Math.round(rate * 1000000)) / 1000000n);
 }
 
 /** エラー表示を1か所にまとめる */
@@ -274,6 +295,7 @@ async function osBootstrap() {
   if (OutsourceState.bootstrapped) return;
   const data = await Api.outsourceBootstrap();
   OutsourceState.workers = data.workers || [];
+  OutsourceState.payRate = (typeof data.payRate === 'number' && data.payRate > 0) ? data.payRate : null;
   OutsourceState.bootstrapped = true;
 
   const sel = document.getElementById('osFilterWorker');
@@ -560,10 +582,13 @@ function osApplyDayToEditor(editor, day) {
   editor.hiddenInvalidCount = day.hiddenInvalidCount || 0;
   editor.allCasesInvalid = !!day.allCasesInvalid;
   // 「案件無効」の支払済は、無効な案件も表示されるが、保存内容には含めない（無効案件の工事セットはサーバーが残す）
-  editor.sets = day.sets.filter(s => s.valid).map(s => ({
-    linkId: s.linkId, no: String(s.no), caseName: s.caseName, content: s.content,
-    billing: s.billing === null ? '' : String(s.billing), fee: s.fee === null ? '' : String(s.fee)
-  }));
+  editor.sets = day.sets.filter(s => s.valid).map(s => {
+    const billing = s.billing === null ? '' : String(s.billing);
+    const fee = s.fee === null ? '' : String(s.fee);
+    // orig：開いた時点の金額。保存前の「外注費の確認」を、金額を変更したセットだけにするために使う
+    return { linkId: s.linkId, no: String(s.no), caseName: s.caseName, content: s.content,
+             billing: billing, fee: fee, orig: { billing: billing, fee: fee } };
+  });
 }
 
 /**
@@ -656,6 +681,7 @@ function osRenderEditor() {
 
     <div class="os-section-title"><span class="material-symbols-outlined">assignment</span> 工事セット（<span id="osSetCount">0</span>件）</div>
     <div class="os-note">日当方式では外注費は日当のみ。案件別方式では、工事セットごとの外注費の合計になります（どちらか一方だけ入力できます）。</div>
+    ${OutsourceState.payRate !== null ? `<div class="os-note">案件別方式では、請求金額を入力すると外注費に「請求金額 × ${OutsourceState.payRate}（端数切り捨て）」が自動入力されます（変更できます）。</div>` : ''}
     ${e.hiddenInvalidCount > 0 ? `<div class="os-note">※ 削除された案件の工事セットが ${e.hiddenInvalidCount} 件あります（表示されません。保存しても残ります）。</div>` : ''}
     ${e.allCasesInvalid ? '<div class="os-note os-note-warn">※ 工事セットの案件がすべて削除されています。内容の確認のみ行えます。</div>' : ''}
     <div id="osSetList"></div>
@@ -790,12 +816,30 @@ function osBindEditorInputs() {
   on('osPKeyword', 'input', (ev) => { e.picker.keyword = ev.target.value; osRenderPicker(); });
 
   // 工事セットの入力欄（描き直しが多いので、入力イベントは親でまとめて受ける）
-  document.getElementById('osSetList').addEventListener('input', (ev) => {
+  const setList = document.getElementById('osSetList');
+  const onSetInput = (ev) => {
     const input = ev.target.closest('[data-set-field]');
     if (!input) return;
-    e.sets[Number(input.dataset.index)][input.dataset.setField] = input.value;
+    const i = Number(input.dataset.index);
+    const field = input.dataset.setField;
+    const set = e.sets[i];
+    if (field === 'billing' || field === 'fee') {
+      // 金額はカンマ区切りで表示し、状態には数字だけの文字列を持つ（案件管理の入力と同じ。parseMoney 等は 07_record_form.js）
+      formatMoneyInput(input);
+      set[field] = parseMoney(input.value);
+      if (field === 'billing' && e.payMode === OS_MODE_PER_CASE && OutsourceState.payRate !== null) {
+        // 請求金額を入力（変更）するたびに、外注費を「請求金額 × 外注費支払率」で自動入力（上書き）する。外注費は、その後に自由に変更できる
+        set.fee = osCalcStandardFee(set.billing);
+        const feeInput = setList.querySelector(`[data-set-field="fee"][data-index="${i}"]`);
+        if (feeInput) feeInput.value = formatMoney(set.fee);
+      }
+    } else {
+      set[field] = input.value;
+    }
     osUpdateAmountPreview();
-  });
+  };
+  setList.addEventListener('input', onSetInput);
+  setList.addEventListener('change', (ev) => { if (ev.target.tagName === 'SELECT') onSetInput(ev); }); // プルダウンは、環境により change だけが来ることがある
 }
 
 /** 「この日の外注費」の表示を更新する（日当方式＝日当、案件別方式＝工事セットの外注費の合計） */
@@ -809,7 +853,11 @@ function osUpdateAmountPreview() {
   el.textContent = osYen(amount);
 }
 
-/** 工事セットの一覧を表示する。外注費の入力欄は、案件別方式のときだけ出す */
+/**
+ * 工事セットの一覧を表示する
+ *   ・工事内容 … 案件管理と同じプルダウン（マスタに無い既存の値は、選択肢に残して選択状態にする）
+ *   ・請求金額・外注費 … 案件別方式のときだけ表示する。日当方式では表示しない
+ */
 function osRenderSetList() {
   const e = OutsourceState.editor;
   const box = document.getElementById('osSetList');
@@ -821,10 +869,12 @@ function osRenderSetList() {
     osUpdateAmountPreview();
     return;
   }
+  const contentList = (typeof appConfig !== 'undefined' && appConfig && appConfig.workContentList) || [];
   box.innerHTML = e.sets.map((s, i) => {
     const rec = osFindRecord(s.no);
     const title = `No.${escapeHtml(s.no)} ${escapeHtml(rec ? rec.案件名 : (s.caseName || ''))}`;
     const sub = rec ? [rec.発注元, rec.現場住所].filter(Boolean).join(' / ') : '';
+    const moneyAttrs = `type="text" inputmode="numeric" autocomplete="off" data-index="${i}" style="width:100%; text-align:right;"`;
     return `
     <div class="os-set-card">
       <div class="os-set-head">
@@ -835,15 +885,18 @@ function osRenderSetList() {
         <button type="button" class="os-icon-btn" data-os-action="remove-set" data-index="${i}" aria-label="この工事セットを外す"><span class="material-symbols-outlined">close</span></button>
       </div>
       <div class="os-set-fields">
-        <label class="os-set-field os-set-wide">工事内容
-          <input type="text" maxlength="100" data-index="${i}" data-set-field="content" value="${escapeAttr(s.content)}" placeholder="例：解体">
-        </label>
-        <label class="os-set-field">請求金額（円）
-          <input type="number" inputmode="numeric" min="0" step="1" data-index="${i}" data-set-field="billing" value="${escapeAttr(s.billing)}">
+        <label class="os-set-field os-set-wide">
+          <span class="os-field-label">工事内容</span>
+          <select data-index="${i}" data-set-field="content" style="width:100%;">${buildOptionsHtml(contentList, { currentVal: s.content })}</select>
         </label>
         ${perCase ? `
-        <label class="os-set-field">外注費（円）<span class="os-req">必須</span>
-          <input type="number" inputmode="numeric" min="0" step="1" data-index="${i}" data-set-field="fee" value="${escapeAttr(s.fee)}">
+        <label class="os-set-field">
+          <span class="os-field-label">請求金額（円）</span>
+          <input ${moneyAttrs} data-set-field="billing" value="${escapeAttr(formatMoney(s.billing))}" placeholder="例：120,000">
+        </label>
+        <label class="os-set-field">
+          <span class="os-field-label"><span>外注費（円）</span><span class="os-req">必須</span></span>
+          <input ${moneyAttrs} data-set-field="fee" value="${escapeAttr(formatMoney(s.fee))}" placeholder="例：84,000">
         </label>` : ''}
       </div>
     </div>`;
@@ -1101,6 +1154,41 @@ function osHandleEditorClick(ev) {
   }
 }
 
+/**
+ * 外注費が「標準額（請求金額 × 外注費支払率、端数切り捨て）」と異なる工事セットがあれば、保存前に確認する
+ *   ・案件別方式のときだけ。支払率が未設定なら、確認しない
+ *   ・編集では、開いた後に金額を変更したセットだけが対象（変更していないセットは、確認しない）
+ *   戻り値：保存してよければ true、入力に戻るなら false
+ */
+async function osConfirmFeeMismatch(e) {
+  if (e.payMode !== OS_MODE_PER_CASE || OutsourceState.payRate === null) return true;
+
+  const mismatches = e.sets
+    .filter(s => !s.orig || s.orig.billing !== s.billing || s.orig.fee !== s.fee)
+    .map(s => ({ set: s, expected: osCalcStandardFee(s.billing) }))
+    .filter(m => m.set.fee !== m.expected);
+  if (mismatches.length === 0) return true;
+
+  const yen = (digits) => digits === '' ? '（空欄）' : `${formatMoney(digits)}円`;
+  const listHtml = mismatches.map(m => `
+    <li style="margin-bottom:6px;">
+      <strong>No.${escapeHtml(m.set.no)} ${escapeHtml(m.set.caseName || '')}</strong>：請求金額 ${yen(m.set.billing)}<br>
+      標準額 ${yen(m.expected)} ／ 入力中の外注費 <strong>${yen(m.set.fee)}</strong>
+    </li>`).join('');
+
+  const result = await Swal.fire({
+    icon: 'warning',
+    title: '外注費を確認してください',
+    html: `<div style="text-align:left; font-size:15px;">
+             外注費が「請求金額 × ${OutsourceState.payRate}（端数切り捨て）」と異なる工事セットがあります。
+             <ul style="padding-left:20px; margin:10px 0;">${listHtml}</ul>
+             このまま保存しますか？
+           </div>`,
+    showCancelButton: true, confirmButtonText: 'このまま保存', cancelButtonText: '入力に戻る', confirmButtonColor: '#2ecc71'
+  });
+  return result.isConfirmed;
+}
+
 /** 担当者のチェックを、全員／全解除にする（新規登録） */
 function osSetAllWorkers(checked) {
   const box = document.getElementById('osWorkerChecks');
@@ -1119,8 +1207,8 @@ function osValidateEditor(e) {
   if (e.payStatus === '支払済' && !e.payDate) return '支払済の場合は、支払日を入力してください。';
   if (e.sets.length === 0) return '作業した案件（工事セット）を1件以上追加してください。';
   for (const s of e.sets) {
-    if (String(s.billing).trim() !== '' && osToInt(s.billing) === null) return `請求金額は0以上の整数で入力してください（案件No ${s.no}）。`;
-    if (!isDaily && osToInt(s.fee) === null) return `外注費を0以上の整数で入力してください（案件No ${s.no}）。`;
+    if (!isDaily && String(s.billing).trim() !== '' && osToInt(s.billing) === null) return `請求金額は0以上の整数で入力してください（案件No ${s.no}）。`;
+    if (!isDaily && osToInt(s.fee) === null) return `外注費を入力してください（案件No ${s.no}）。`;
   }
   return '';
 }
@@ -1131,6 +1219,9 @@ async function osSaveEditor() {
 
   const message = osValidateEditor(e);
   if (message) { Swal.fire({ icon: 'warning', title: '入力を確認してください', text: message }); return; }
+
+  // 案件別方式で、外注費が標準額と違うセットがあれば、確認する
+  if (!(await osConfirmFeeMismatch(e))) return;
 
   // 複数の担当者への一括登録は、取り消しにくいので、保存の前に確認する
   const isBulk = !e.dayId && e.workerIds.length >= 2;
@@ -1158,7 +1249,7 @@ async function osSaveEditor() {
       note: e.note.trim(), requestId: e.requestId,
       sets: e.sets.map(s => ({
         linkId: s.linkId, no: s.no, content: s.content.trim(),
-        billing: String(s.billing).trim() === '' ? '' : osToInt(s.billing),
+        billing: (isDaily || String(s.billing).trim() === '') ? '' : osToInt(s.billing), // 日当方式では、請求金額は扱わない（空で送る）
         fee: isDaily ? '' : osToInt(s.fee)
       })),
       allowDuplicate: e.allowDuplicate, expectedUpdatedAt: e.updatedAt
