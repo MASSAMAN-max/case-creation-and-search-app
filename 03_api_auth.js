@@ -144,6 +144,8 @@ const Api = {
   outsourceBootstrap: () => apiCall("outsourceBootstrap"),
   outsourceMonthList: (month) => apiCall("outsourceMonthList", { month }),
   outsourceFindDays: (workerId, date) => apiCall("outsourceFindDays", { workerId, date }),
+  // 複数の担当者をまとめて確認する（一括登録用）。戻り値：{ byWorker: { 担当者ID: [同じ日の記録...] } }
+  outsourceFindDaysBulk: (workerIds, date) => apiCall("outsourceFindDays", { workerIds, date }),
   outsourceDayGet: (dayId) => apiCall("outsourceDayGet", { dayId }),
   // payload：{ dayId, date, category, workerId, fee, payStatus, payDate, note, links, requestId, allowDuplicate, expectedUpdatedAt }
   outsourceDaySave: (payload) => apiCall("outsourceDaySave", payload),
