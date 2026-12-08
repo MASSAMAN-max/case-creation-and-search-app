@@ -881,6 +881,13 @@ body.os-open .swal2-container { z-index: 7000 !important; }
 .os-chip-check input:checked + span { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: bold; }
 .os-chip-check input:focus-visible + span { outline: 2px solid #1d4ed8; outline-offset: 2px; }
 
+/* ---- 案件カードの中の工事セット（最大5件）・別料金のチェック ---- */
+.os-set-line { display: flex; align-items: flex-start; gap: 8px; margin-top: 8px; padding-top: 8px; border-top: 1px dashed #dbe3ee; }
+.os-set-line .os-set-fields { flex: 1; margin-top: 0; min-width: 0; }
+.os-set-remove { width: 32px; height: 32px; margin-top: 22px; }
+.os-sep-toggle { margin: 6px 0 2px; font-weight: bold; }
+.os-add-set { margin-top: 8px; }
+
 /* スマホ：入力画面を全画面にする */
 @media (max-width: 600px) {
   .os-editor { max-width: none; height: 100%; max-height: 100%; border-radius: 0; }

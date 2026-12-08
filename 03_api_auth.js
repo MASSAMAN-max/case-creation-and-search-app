@@ -146,10 +146,11 @@ const Api = {
   outsourceFindDays: (workerId, date) => apiCall("outsourceFindDays", { workerId, date }),
   // 複数の担当者をまとめて確認する（一括登録用）。戻り値：{ byWorker: { 担当者ID: [同じ日の記録...] } }
   outsourceFindDaysBulk: (workerIds, date) => apiCall("outsourceFindDays", { workerIds, date }),
-  outsourceDayGet: (dayId) => apiCall("outsourceDayGet", { dayId }),
-  // payload：{ dayId, date, category, workerId, fee, payStatus, payDate, note, links, requestId, allowDuplicate, expectedUpdatedAt }
+  // 1日分（担当者＋作業日）の取得
+  outsourceDayGet: (workerId, date) => apiCall("outsourceDayGet", { workerId, date }),
+  // payload：{ original（更新のとき）, date, workerId（一括登録は workerIds）, dailyWage, payStatus, payDate, note, cases: [{ rowId, no, sets: [{ content, billing, fee }] }], requestId, expectedUpdatedAt }
   outsourceDaySave: (payload) => apiCall("outsourceDaySave", payload),
-  outsourceDayCancel: (dayId, expectedUpdatedAt) => apiCall("outsourceDayCancel", { dayId, expectedUpdatedAt }),
+  outsourceDayCancel: (workerId, date, expectedUpdatedAt) => apiCall("outsourceDayCancel", { workerId, date, expectedUpdatedAt }),
   outsourceLinkMap: () => apiCall("outsourceLinkMap"),
 };
 

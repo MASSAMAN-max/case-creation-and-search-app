@@ -5,25 +5,25 @@
 //   外注管理から、工事セット（案件・工事内容・請求金額・外注費）を登録できる。
 //   記録は外注管理用シートだけで持つ（案件データ・カレンダーには書かない）。
 //
-// 【報酬方式（日当と外注費は、どちらか一方しか入れられない）】
-//   日当   … 作業日に「日当」を1つ入力。工事セットの外注費は入力できない
-//   案件別 … 作業日の日当は入力できない。工事セットごとに「外注費」を入力する
-//   その日の外注費 ＝ 日当方式なら日当、案件別方式なら工事セットの外注費の合計
-//
-// 【画面】
-//   ① 外注費管理画面（全画面）… 月別の集計と一覧。ヘッダーの「外注費管理」ボタンから開く
-//   ② 入力・編集画面（モーダル）… 作業日・担当者・方式・金額・工事セットの登録。案件カードからも開く
+// 【1日分の入力（外注担当者 × 作業日）】
+//   日当（1つだけ）＋ 案件ごとのカード。カードの中に、工事セット（工事内容・請求金額・外注費）を最大5件まで持つ。
+//   ・日当方式の日 … 日当に含まれる案件は、外注費を空にする。日当とは別に払う分（別料金）は、その案件を「別料金」にして外注費を入力する
+//   ・案件別方式の日 … 全ての案件で、工事セットごとに外注費を入力する
+//   その日の外注費 ＝ 日当 ＋ 外注費を入力した工事セットの合計
+//   ・1つの案件の工事セットは5件まで（6件目を追加しようとすると警告を出す。サーバーも6件以上は保存しない）
+//   ・同じ日に同じ案件を、複数のカードに分けることはできない（1案件＝1カード）
+//   ・日当方式／案件別方式は、「日当が入っているか」で決まる（報酬方式の列は持たない）
 //
 // 【工事セットの入力（案件管理側で使っていた入力方式を、外注管理に取り入れたもの）】
 //   ・工事内容 … 案件管理と同じマスタのプルダウンから選ぶ（appConfig.workContentList）。
 //                マスタに無い既存の値（移行したデータなど）は、そのまま選択肢に残る。新しい工事内容の登録は、案件管理で行う
-//   ・請求金額・外注費 … 案件別方式のときだけ入力する（カンマ区切り表示）。日当方式では表示しない
+//   ・請求金額・外注費 … 外注費を入力する案件（案件別方式の全案件、日当方式の「別料金」の案件）だけ入力する（カンマ区切り表示）
 //   ・外注費の自動入力 … 請求金額を入力すると、外注費に「請求金額 × 外注費支払率（端数切り捨て）」が入る。変更もできる。
 //                        支払率は、GASが返す payRate（案件管理リストタブの「外注費支払率」。未設定なら自動入力しない）
 //   ・保存前の確認 … 外注費が標準額と違う工事セットがあれば、確認ダイアログを出す
 //
 // 【一括登録】
-//   新規登録では、外注担当者を複数選べる。選んだ全員に、同じ内容（作業日・方式・金額・工事セット）で登録する。
+//   新規登録では、外注担当者を複数選べる。選んだ全員に、同じ内容（作業日・日当・案件・工事セット）で登録する。
 //   同じ担当者・同じ作業日の記録が既にある人は、既存を書き換えないよう、登録せずにスキップして結果に表示する。
 //
 // 【読み込みの高速化（メモリ保存）】
@@ -37,9 +37,9 @@
 //   通信中は、画面右上に「くるくる＋メッセージ」を出す。保存・取消は、入力画面全体に処理中の表示を重ねて、二重操作を防ぐ。
 //   完了したときは、トースト通知を出す。
 //
-// 【日当の自動表示】
-//   同じ外注担当者・同じ作業日の記録が既にあれば、その作業日を自動で開き、日当（方式）を表示する。
-//   別の作業（別料金など）として登録したいときは、画面上のボタンで切り替える。
+// 【日当の自動表示（同じ日の記録）】
+//   同じ外注担当者・同じ作業日の記録が既にあれば、その1日分を自動で開き、日当（方式）を表示する。
+//   入力中の案件は、その1日分に加わる。別料金など日当とは別の分は、「別料金」にした案件として追加する。
 //
 // 【既存コードとの関係】
 //   ・案件データは allRecordsCache（05_search.js が読み込み済みのもの）を「読むだけ」。変更しない
@@ -56,6 +56,7 @@
 const OutsourceState = {
   bootstrapped: false,   // 担当者一覧などを読み込み済みか
   workers: [],           // 外注担当者（[{id, name}]）。権限「外注」のユーザー
+  maxSets: 5,            // 1つの案件に追加できる工事セットの上限（GASが返す値。初期値は、念のための既定値）
   payRate: null,         // 外注費支払率（例：0.7）。未設定・不正なら null（外注費の自動入力と確認をしない）
   month: '',             // 表示中の月（yyyy-MM）
   monthData: null,       // 月別一覧のGAS応答（days／summary／byWorker／byPayDate）
@@ -295,6 +296,7 @@ async function osBootstrap() {
   if (OutsourceState.bootstrapped) return;
   const data = await Api.outsourceBootstrap();
   OutsourceState.workers = data.workers || [];
+  OutsourceState.maxSets = Number(data.maxSets) > 0 ? Number(data.maxSets) : OutsourceState.maxSets;
   OutsourceState.payRate = (typeof data.payRate === 'number' && data.payRate > 0) ? data.payRate : null;
   OutsourceState.bootstrapped = true;
 
@@ -394,10 +396,10 @@ function osPrefetchMonths(month) {
 }
 
 /** メモリに保存済みの月別一覧から、作業日1件を探す（見つからなければ null）。編集画面を、通信なしで開くために使う */
-function osFindCachedDay(dayId) {
+function osFindCachedDay(dayKey) {
   const months = Object.keys(OutsourceState.monthCache);
   for (const m of months) {
-    const day = OutsourceState.monthCache[m].data.days.find(d => d.dayId === dayId);
+    const day = OutsourceState.monthCache[m].data.days.find(d => d.dayKey === dayKey);
     if (day) return JSON.parse(JSON.stringify(day)); // 保存内容を書き換えないよう、複製して渡す
   }
   return null;
@@ -425,8 +427,8 @@ function osRenderSummary() {
       <div class="os-total-label">${escapeHtml(OutsourceState.month.replace('-', '年'))}月の総外注費</div>
       <div class="os-total-value">${osYen(s.total)}</div>
       <div class="os-total-break">
-        <div><span>日当方式</span><b>${osYen(s.dailyTotal)}</b></div>
-        <div><span>案件別方式</span><b>${osYen(s.perCaseTotal)}</b></div>
+        <div><span>日当</span><b>${osYen(s.dailyTotal)}</b></div>
+        <div><span>外注費（案件別・別料金）</span><b>${osYen(s.perCaseTotal)}</b></div>
         <div><span>未払い</span><b class="os-unpaid">${osYen(s.unpaidTotal)}</b><small>${s.dayCount}日分</small></div>
       </div>
       <div class="os-note">請求金額（外注管理に登録した分・参考）：${osYen(s.billingTotal)}　※外注費とは合算していません</div>
@@ -471,22 +473,25 @@ function osRenderList() {
 
   document.getElementById('osList').innerHTML = rows.map(d => {
     const paid = d.payStatus === '支払済';
-    const perCase = d.payMode === OS_MODE_PER_CASE;
-    const setHtml = d.sets.map(s => `
-      <span class="os-case-chip ${s.valid ? '' : 'os-case-invalid'}">No.${escapeHtml(s.no)} ${escapeHtml(s.caseName)}${s.content ? '・' + escapeHtml(s.content) : ''}${perCase && s.fee !== null ? '・' + osYen(s.fee) : ''}${s.valid ? '' : '（案件無効）'}</span>`).join('');
+    const caseHtml = d.cases.map(c => {
+      const feeSum = c.sets.reduce((sum, s) => sum + (s.fee || 0), 0);
+      const contents = c.sets.map(s => s.content).filter(Boolean).join('／');
+      return `<span class="os-case-chip ${c.valid ? '' : 'os-case-invalid'}">No.${escapeHtml(c.no)} ${escapeHtml(c.caseName)}${contents ? '・' + escapeHtml(contents) : ''}${c.separate ? '・' + osYen(feeSum) : ''}${c.valid ? '' : '（案件無効）'}</span>`;
+    }).join('');
     return `
-    <button type="button" class="os-day-card" data-os-action="edit" data-day-id="${escapeAttr(d.dayId)}">
+    <button type="button" class="os-day-card" data-os-action="edit" data-day-key="${escapeAttr(d.dayKey)}">
       <div class="os-day-top">
         <span class="os-day-date">${osShortDate(d.date)}</span>
-        <span class="os-day-worker">${escapeHtml(d.workerName)}${d.category ? `<small>（${escapeHtml(d.category)}）</small>` : ''}</span>
+        <span class="os-day-worker">${escapeHtml(d.workerName)}</span>
         <span class="os-day-fee">${osYen(d.amount)}</span>
       </div>
       <div class="os-day-mid">
-        <span class="os-badge os-badge-mode">${escapeHtml(d.payMode)}</span>
+        <span class="os-badge os-badge-mode">${escapeHtml(d.payMode)}${d.hasSeparateFee ? '＋別料金' : ''}</span>
         <span class="os-badge ${paid ? 'os-badge-paid' : 'os-badge-unpaid'}">${escapeHtml(d.payStatus)}${paid && d.payDate ? ' ' + osShortDate(d.payDate) : ''}</span>
         ${d.allCasesInvalid ? '<span class="os-badge os-badge-invalid">案件無効</span>' : ''}
+        ${d.dailyConflict ? '<span class="os-badge os-badge-invalid">日当が重複</span>' : ''}
       </div>
-      <div class="os-day-cases">${setHtml}</div>
+      <div class="os-day-cases">${caseHtml}</div>
       ${d.note ? `<div class="os-day-note">${escapeHtml(d.note)}</div>` : ''}
     </button>`;
   }).join('');
@@ -498,7 +503,7 @@ function osHandleScreenClick(e) {
   const action = btn.dataset.osAction;
   if (action === 'close-screen') osCloseScreen();
   else if (action === 'new') openOutsourceEditor(null);
-  else if (action === 'edit') openOutsourceEditor(btn.dataset.dayId);
+  else if (action === 'edit') openOutsourceEditor(btn.dataset.dayKey);
   else if (action === 'prev-month') osLoadMonth(osShiftMonth(OutsourceState.month, -1));
   else if (action === 'next-month') osLoadMonth(osShiftMonth(OutsourceState.month, 1));
   else if (action === 'this-month') osLoadMonth(osToday().slice(0, 7));
@@ -508,21 +513,39 @@ function osHandleScreenClick(e) {
 // ② 入力・編集画面
 // =====================================================================
 
+// =====================================================================
+// ② 入力・編集画面
+// =====================================================================
+// 【データの形】
+//   1日分（担当者＋作業日）＝ 日当（1つだけ）＋ 案件ごとのカード。カードの中に、工事セットを最大5件持つ。
+//   ・日当方式の日：カードごとに「別料金（外注費を別に入力する）」を選べる。選ばないカードは「日当に含む」
+//   ・案件別方式の日：全てのカードで、工事セットごとに外注費が必要（別料金扱い）
+//   ・工事セットが6件以上になる登録はできない（追加しようとすると警告を出し、サーバーも保存を拒否する）
+
+/** 既存の1日分の編集か（開いた時点の「担当者＋作業日」を持っていれば、編集） */
+function osIsEdit(e) {
+  return !!e.original;
+}
+
+/** 1日分のキー（"作業日|担当者ID"）を、作業日と担当者IDに分ける */
+function osSplitDayKey(dayKey) {
+  const i = String(dayKey).indexOf('|');
+  return { date: String(dayKey).slice(0, i), workerId: String(dayKey).slice(i + 1) };
+}
+
 /** 入力・編集画面の、新規登録の初期状態を作る */
 function osNewEditorState() {
   return {
-    dayId: null, updatedAt: '', requestId: osNewRequestId(),
+    original: null,            // 編集のとき：開いた時点の { workerId, date }（担当者や作業日を変えても、元の行を特定するため）
+    updatedAt: '', requestId: osNewRequestId(),
     date: osToday(),
     workerId: '',              // 担当者（編集・1人だけ選んだとき）
     workerIds: [],             // 担当者（新規登録で選んだ人たち。2人以上なら一括登録）
     bulkDuplicates: [],        // 一括登録で、同じ作業日の記録が既にある人（[{ workerId, name }]）
-    category: '', payMode: OS_MODE_DAILY, dailyWage: '',
-    payStatus: '未払い', payDate: '', note: '',
-    sets: [],                  // 工事セット：[{linkId, no, content, billing, fee}]（linkIdが空＝新規）
-    hiddenInvalidCount: 0, allCasesInvalid: false,
-    duplicates: [],            // 同じ担当者・同じ作業日の既存データ（複数あるとき、選んでもらう）
-    allowDuplicate: false,     // 「別の作業として追加」を選んだか
-    autoOpened: null,          // 既存の作業日を自動で開いたときの情報（別の作業として入力し直すために使う）
+    payMode: OS_MODE_DAILY, dailyWage: '', payStatus: '未払い', payDate: '', note: '',
+    cases: [],                 // 案件ごとのカード：[{ rowId, no, caseName, separate, sets: [{ content, billing, fee }], orig }]
+    hiddenInvalidCount: 0, allCasesInvalid: false, dailyConflict: false,
+    autoOpened: null,          // 既存の1日分を自動で開いたときの情報（担当者・作業日を変えたとき、新規入力に戻すために使う）
     picker: { useDate: true, keyword: '' },
     saving: false
   };
@@ -530,14 +553,14 @@ function osNewEditorState() {
 
 /**
  * 入力・編集画面を開く
- *   dayId … 編集する作業日ID。null なら新規登録
- *   options.presetCaseNo … 案件カードから開いたときの案件No（その案件の工事セットを最初から追加する）
- * 一覧で読み込み済みの作業日は、メモリの内容で開く（通信を待たない）。見つからないときだけ、サーバーから取得する
+ *   dayKey … 編集する1日分のキー（"作業日|担当者ID"）。null なら新規登録
+ *   options.presetCaseNo … 案件カードから開いたときの案件No（その案件のカードを最初から追加する）
+ * 一覧で読み込み済みの1日分は、メモリの内容で開く（通信を待たない）。見つからないときだけ、サーバーから取得する
  */
-async function openOutsourceEditor(dayId, options = {}) {
+async function openOutsourceEditor(dayKey, options = {}) {
   osEnsureDom();
-  const cachedDay = dayId ? osFindCachedDay(dayId) : null;
-  const needsNetwork = !OutsourceState.bootstrapped || (!!dayId && !cachedDay);
+  const cachedDay = dayKey ? osFindCachedDay(dayKey) : null;
+  const needsNetwork = !OutsourceState.bootstrapped || (!!dayKey && !cachedDay);
   if (needsNetwork) osBusyStart('読み込み中...');
   try {
     await osBootstrap();
@@ -546,8 +569,12 @@ async function openOutsourceEditor(dayId, options = {}) {
     if (!allRecordsCache && recordsLoadingPromise) await recordsLoadingPromise;
 
     const editor = osNewEditorState();
-    if (dayId) {
-      const day = cachedDay || (await Api.outsourceDayGet(dayId)).day;
+    if (dayKey) {
+      let day = cachedDay;
+      if (!day) {
+        const k = osSplitDayKey(dayKey);
+        day = (await Api.outsourceDayGet(k.workerId, k.date)).day;
+      }
       osApplyDayToEditor(editor, day);
     } else if (options.presetCaseNo) {
       osApplyCasePreset(editor, options.presetCaseNo);
@@ -557,8 +584,8 @@ async function openOutsourceEditor(dayId, options = {}) {
     osRenderEditor();
     document.getElementById('osEditor').style.display = 'flex';
     osUpdateBodyClass();
-    document.getElementById('osCancelDayBtn').style.display = editor.dayId ? '' : 'none';
-    if (!editor.dayId) osCheckDuplicates();
+    document.getElementById('osCancelDayBtn').style.display = osIsEdit(editor) ? '' : 'none';
+    if (!osIsEdit(editor)) osCheckDuplicates();
   } catch (err) {
     osShowError(err, '画面を開けませんでした。');
   } finally {
@@ -566,14 +593,25 @@ async function openOutsourceEditor(dayId, options = {}) {
   }
 }
 
-/** GASから届いた作業日1件を、編集画面の状態に反映する */
+/** GASから届いた「案件の行」1件を、案件カードの状態にする */
+function osCaseFromView(c) {
+  const sets = c.sets.map(s => ({
+    content: s.content,
+    billing: s.billing === null ? '' : String(s.billing),
+    fee: s.fee === null ? '' : String(s.fee)
+  }));
+  // orig：開いた時点の金額。保存前の「外注費の確認」を、金額を変更した工事セットだけにするために使う
+  return { rowId: c.rowId, no: String(c.no), caseName: c.caseName, separate: !!c.separate, sets: sets,
+           orig: sets.map(s => ({ billing: s.billing, fee: s.fee })) };
+}
+
+/** GASから届いた1日分を、編集画面の状態に反映する */
 function osApplyDayToEditor(editor, day) {
-  editor.dayId = day.dayId;
+  editor.original = { workerId: day.workerId, date: day.date };
   editor.updatedAt = day.updatedAt;
   editor.date = day.date;
   editor.workerId = day.workerId;
   editor.workerIds = [day.workerId];
-  editor.category = day.category;
   editor.payMode = day.payMode;
   editor.dailyWage = day.dailyWage === null ? '' : String(day.dailyWage);
   editor.payStatus = day.payStatus;
@@ -581,14 +619,9 @@ function osApplyDayToEditor(editor, day) {
   editor.note = day.note;
   editor.hiddenInvalidCount = day.hiddenInvalidCount || 0;
   editor.allCasesInvalid = !!day.allCasesInvalid;
-  // 「案件無効」の支払済は、無効な案件も表示されるが、保存内容には含めない（無効案件の工事セットはサーバーが残す）
-  editor.sets = day.sets.filter(s => s.valid).map(s => {
-    const billing = s.billing === null ? '' : String(s.billing);
-    const fee = s.fee === null ? '' : String(s.fee);
-    // orig：開いた時点の金額。保存前の「外注費の確認」を、金額を変更したセットだけにするために使う
-    return { linkId: s.linkId, no: String(s.no), caseName: s.caseName, content: s.content,
-             billing: billing, fee: fee, orig: { billing: billing, fee: fee } };
-  });
+  editor.dailyConflict = !!day.dailyConflict;
+  // 「案件無効」の支払済は、無効な案件も表示されるが、保存内容には含めない（無効案件の行はサーバーが残す）
+  editor.cases = day.cases.filter(c => c.valid).map(osCaseFromView);
 }
 
 /**
@@ -602,21 +635,21 @@ function osSuggestContent(record, date) {
   return slots.length === 1 ? slots[0].content : '';
 }
 
-/** 案件の工事セット（新規）を1件つくる */
-function osNewSetFor(no, date) {
+/** 案件のカード（新規）を1つつくる。工事セットは1件から始める。別料金にするかは、報酬方式で決まる（案件別は全て別料金） */
+function osNewCaseFor(no, date) {
   const record = osFindRecord(no);
-  return { linkId: '', no: String(no), caseName: record ? record.案件名 : '',
-           content: record ? osSuggestContent(record, date) : '', billing: '', fee: '' };
+  return { rowId: '', no: String(no), caseName: record ? record.案件名 : '', separate: false, orig: null,
+           sets: [{ content: record ? osSuggestContent(record, date) : '', billing: '', fee: '' }] };
 }
 
-/** 案件カードから開いたとき：その案件の工事セットを最初から追加し、分かる範囲で作業日を提案する */
+/** 案件カードから開いたとき：その案件のカードを最初から追加し、分かる範囲で作業日を提案する */
 function osApplyCasePreset(editor, no) {
   const record = osFindRecord(no);
   if (!record) return;
   const slots = osGetUsedSlots(record);
   // 案件の施工枠が1つだけで日付が入っていれば、その日を作業日の初期値にする（変更できる）
   if (slots.length === 1 && slots[0].start) editor.date = slots[0].start;
-  editor.sets.push(osNewSetFor(no, editor.date));
+  editor.cases.push(osNewCaseFor(no, editor.date));
 }
 
 function osCloseEditor() {
@@ -657,10 +690,6 @@ function osRenderEditor() {
         <input type="number" id="osFWage" inputmode="numeric" min="0" step="1" value="${escapeAttr(e.dailyWage)}" placeholder="例：30000">
       </div>
       <div class="form-group">
-        <label>区分（任意）</label>
-        <input type="text" id="osFCategory" maxlength="30" value="${escapeAttr(e.category)}" placeholder="同じ人・同じ日に複数あるときの識別用">
-      </div>
-      <div class="form-group">
         <label>支払状況</label>
         <select id="osFPay">
           <option value="未払い" ${e.payStatus === '未払い' ? 'selected' : ''}>未払い</option>
@@ -679,12 +708,13 @@ function osRenderEditor() {
 
     <div class="os-amount-box">この日の外注費：<b id="osAmountPreview">¥0</b></div>
 
-    <div class="os-section-title"><span class="material-symbols-outlined">assignment</span> 工事セット（<span id="osSetCount">0</span>件）</div>
-    <div class="os-note">日当方式では外注費は日当のみ。案件別方式では、工事セットごとの外注費の合計になります（どちらか一方だけ入力できます）。</div>
-    ${OutsourceState.payRate !== null ? `<div class="os-note">案件別方式では、請求金額を入力すると外注費に「請求金額 × ${OutsourceState.payRate}（端数切り捨て）」が自動入力されます（変更できます）。</div>` : ''}
-    ${e.hiddenInvalidCount > 0 ? `<div class="os-note">※ 削除された案件の工事セットが ${e.hiddenInvalidCount} 件あります（表示されません。保存しても残ります）。</div>` : ''}
-    ${e.allCasesInvalid ? '<div class="os-note os-note-warn">※ 工事セットの案件がすべて削除されています。内容の確認のみ行えます。</div>' : ''}
-    <div id="osSetList"></div>
+    <div class="os-section-title"><span class="material-symbols-outlined">assignment</span> 作業した案件（<span id="osCaseCount">0</span>件）</div>
+    <div class="os-note">日当方式では、日当に含まれる案件の外注費は空欄のままにします。日当とは別に払う分は、その案件を「別料金」にして外注費を入力します。案件別方式では、全ての工事セットに外注費が必要です。工事セットは、1つの案件に${OutsourceState.maxSets}件まで追加できます。</div>
+    ${OutsourceState.payRate !== null ? `<div class="os-note">外注費を入力する案件では、請求金額を入力すると外注費に「請求金額 × ${OutsourceState.payRate}（端数切り捨て）」が自動入力されます（変更できます）。</div>` : ''}
+    ${e.hiddenInvalidCount > 0 ? `<div class="os-note">※ 削除された案件の行が ${e.hiddenInvalidCount} 件あります（表示されません。保存しても残ります）。</div>` : ''}
+    ${e.allCasesInvalid ? '<div class="os-note os-note-warn">※ 案件がすべて削除されています。内容の確認のみ行えます。</div>' : ''}
+    ${e.dailyConflict ? '<div class="os-note os-note-warn">※ 日当が複数の行に入っています（集計では1回だけ数えます）。保存すると、最初の行だけに整理されます。</div>' : ''}
+    <div id="osCaseList"></div>
 
     <div class="os-picker">
       <div class="os-picker-title">案件を追加</div>
@@ -696,7 +726,7 @@ function osRenderEditor() {
     </div>`;
 
   osBindEditorInputs();
-  osRenderSetList();
+  osRenderCaseList();
   osRenderPicker();
   osRenderDupBanner(); // 同じ担当者・同じ作業日の既存データがあれば、案内を出す
   osUpdateWorkerCount();
@@ -706,10 +736,10 @@ function osRenderEditor() {
 /**
  * 担当者の入力欄のHTML
  *   新規登録 … チェックボックス（複数選択可。2人以上なら、同じ内容で一括登録する）
- *   編集     … プルダウン（1人だけ。既存の作業日の担当者を変えるとき用）
+ *   編集     … プルダウン（1人だけ。既存の1日分の担当者を変えるとき用）
  */
 function osRenderWorkerField(e, workerOptions, extraWorkerOption) {
-  if (e.dayId) {
+  if (osIsEdit(e)) {
     return `
       <div class="form-group">
         <label>外注担当者 <span class="os-req">必須</span></label>
@@ -747,7 +777,7 @@ function osUpdateEditorTitle() {
   const e = OutsourceState.editor;
   const el = document.getElementById('osEditorTitle');
   if (!e || !el) return;
-  if (e.dayId) el.textContent = '外注費の編集';
+  if (osIsEdit(e)) el.textContent = '外注費の編集';
   else if (e.workerIds.length >= 2) el.textContent = `外注費の一括登録（${e.workerIds.length}人）`;
   else el.textContent = '外注費の登録';
 }
@@ -755,9 +785,9 @@ function osUpdateEditorTitle() {
 /** 新規登録で、担当者のチェックが変わったとき */
 function osOnWorkersChanged(ids) {
   const e = OutsourceState.editor;
-  if (!e || e.dayId) return;
+  if (!e || osIsEdit(e)) return;
   e.workerIds = ids;
-  e.workerId = ids.length === 1 ? ids[0] : ''; // 1人のときは、これまでどおり（同じ日の記録があれば自動で開く）
+  e.workerId = ids.length === 1 ? ids[0] : ''; // 1人のときは、同じ日の記録があれば自動で開く
   e.bulkDuplicates = [];
   osUpdateWorkerCount();
   osUpdateEditorTitle();
@@ -783,7 +813,6 @@ function osBindEditorInputs() {
       if (e.autoOpened) { osLeaveAutoOpened({ workerId: v, workerIds: v ? [v] : [] }); return; }
       e.workerId = v;
       e.workerIds = v ? [v] : [];
-      osCheckDuplicates();
     });
   }
   // 新規登録の担当者（チェックボックス）
@@ -794,14 +823,14 @@ function osBindEditorInputs() {
     });
   }
   on('osFWage', 'input', (ev) => { e.dailyWage = ev.target.value; osUpdateAmountPreview(); });
-  on('osFCategory', 'input', (ev) => { e.category = ev.target.value; });
   on('osFNote', 'input', (ev) => { e.note = ev.target.value; });
   on('osFPayDate', 'change', (ev) => { e.payDate = ev.target.value; });
   on('osFMode', 'change', (ev) => {
-    // 日当と外注費は、どちらか一方しか入れられない：方式を切り替えると、使えない側の入力欄は消える
     e.payMode = ev.target.value;
     document.getElementById('osFWageGroup').style.display = e.payMode === OS_MODE_DAILY ? '' : 'none';
-    osRenderSetList();
+    // 日当方式に切り替えたとき、外注費を入力していない案件は「日当に含む」にする（入力済みの案件は、別料金のまま）
+    if (e.payMode === OS_MODE_DAILY) e.cases.forEach(c => { c.separate = c.sets.some(s => s.fee !== ''); });
+    osRenderCaseList();
   });
   on('osFPay', 'change', (ev) => {
     e.payStatus = ev.target.value;
@@ -815,22 +844,21 @@ function osBindEditorInputs() {
   on('osPUseDate', 'change', (ev) => { e.picker.useDate = ev.target.checked; osRenderPicker(); });
   on('osPKeyword', 'input', (ev) => { e.picker.keyword = ev.target.value; osRenderPicker(); });
 
-  // 工事セットの入力欄（描き直しが多いので、入力イベントは親でまとめて受ける）
-  const setList = document.getElementById('osSetList');
+  // 案件カードの入力欄（描き直しが多いので、入力イベントは親でまとめて受ける）
+  const caseList = document.getElementById('osCaseList');
   const onSetInput = (ev) => {
     const input = ev.target.closest('[data-set-field]');
     if (!input) return;
-    const i = Number(input.dataset.index);
+    const set = e.cases[Number(input.dataset.caseIndex)].sets[Number(input.dataset.setIndex)];
     const field = input.dataset.setField;
-    const set = e.sets[i];
     if (field === 'billing' || field === 'fee') {
       // 金額はカンマ区切りで表示し、状態には数字だけの文字列を持つ（案件管理の入力と同じ。parseMoney 等は 07_record_form.js）
       formatMoneyInput(input);
       set[field] = parseMoney(input.value);
-      if (field === 'billing' && e.payMode === OS_MODE_PER_CASE && OutsourceState.payRate !== null) {
+      if (field === 'billing' && OutsourceState.payRate !== null) {
         // 請求金額を入力（変更）するたびに、外注費を「請求金額 × 外注費支払率」で自動入力（上書き）する。外注費は、その後に自由に変更できる
         set.fee = osCalcStandardFee(set.billing);
-        const feeInput = setList.querySelector(`[data-set-field="fee"][data-index="${i}"]`);
+        const feeInput = caseList.querySelector(`[data-set-field="fee"][data-case-index="${input.dataset.caseIndex}"][data-set-index="${input.dataset.setIndex}"]`);
         if (feeInput) feeInput.value = formatMoney(set.fee);
       }
     } else {
@@ -838,43 +866,76 @@ function osBindEditorInputs() {
     }
     osUpdateAmountPreview();
   };
-  setList.addEventListener('input', onSetInput);
-  setList.addEventListener('change', (ev) => { if (ev.target.tagName === 'SELECT') onSetInput(ev); }); // プルダウンは、環境により change だけが来ることがある
+  caseList.addEventListener('input', onSetInput);
+  caseList.addEventListener('change', (ev) => {
+    if (ev.target.tagName === 'SELECT') onSetInput(ev); // プルダウンは、環境により change だけが来ることがある
+    // 「別料金」のチェック：外注費の入力欄を出し入れする
+    const sep = ev.target.closest('[data-case-separate]');
+    if (sep) {
+      e.cases[Number(sep.dataset.caseIndex)].separate = sep.checked;
+      osRenderCaseList();
+    }
+  });
 }
 
-/** 「この日の外注費」の表示を更新する（日当方式＝日当、案件別方式＝工事セットの外注費の合計） */
+/** 案件カードで、外注費（と請求金額）を入力するか（案件別方式は全て。日当方式は「別料金」にした案件だけ） */
+function osCaseHasFee(e, c) {
+  return e.payMode === OS_MODE_PER_CASE || c.separate;
+}
+
+/** 「この日の外注費」の表示を更新する（日当 ＋ 外注費を入力する案件の外注費の合計） */
 function osUpdateAmountPreview() {
   const e = OutsourceState.editor;
   const el = document.getElementById('osAmountPreview');
   if (!e || !el) return;
-  const amount = e.payMode === OS_MODE_DAILY
-    ? (osToInt(e.dailyWage) || 0)
-    : e.sets.reduce((sum, s) => sum + (osToInt(s.fee) || 0), 0);
-  el.textContent = osYen(amount);
+  const daily = e.payMode === OS_MODE_DAILY ? (osToInt(e.dailyWage) || 0) : 0;
+  const fees = e.cases.reduce((sum, c) => sum + (osCaseHasFee(e, c) ? c.sets.reduce((s, x) => s + (osToInt(x.fee) || 0), 0) : 0), 0);
+  el.textContent = osYen(daily + fees);
 }
 
 /**
- * 工事セットの一覧を表示する
- *   ・工事内容 … 案件管理と同じプルダウン（マスタに無い既存の値は、選択肢に残して選択状態にする）
- *   ・請求金額・外注費 … 案件別方式のときだけ表示する。日当方式では表示しない
+ * 案件カードの一覧を表示する
+ *   ・各カードに、工事セットを最大5件まで持てる（工事内容は、案件管理と同じプルダウン）
+ *   ・日当方式のカードには、「別料金」のチェックを出す。チェックした案件だけ、請求金額・外注費を入力する
  */
-function osRenderSetList() {
+function osRenderCaseList() {
   const e = OutsourceState.editor;
-  const box = document.getElementById('osSetList');
-  const perCase = e.payMode === OS_MODE_PER_CASE;
-  document.getElementById('osSetCount').textContent = String(e.sets.length);
+  const box = document.getElementById('osCaseList');
+  const isDaily = e.payMode === OS_MODE_DAILY;
+  const max = OutsourceState.maxSets;
+  document.getElementById('osCaseCount').textContent = String(e.cases.length);
 
-  if (e.sets.length === 0) {
-    box.innerHTML = '<div class="os-empty-small">まだ工事セットが追加されていません（下の「案件を追加」から追加します）</div>';
+  if (e.cases.length === 0) {
+    box.innerHTML = '<div class="os-empty-small">まだ案件が追加されていません（下の「案件を追加」から追加します）</div>';
     osUpdateAmountPreview();
     return;
   }
   const contentList = (typeof appConfig !== 'undefined' && appConfig && appConfig.workContentList) || [];
-  box.innerHTML = e.sets.map((s, i) => {
-    const rec = osFindRecord(s.no);
-    const title = `No.${escapeHtml(s.no)} ${escapeHtml(rec ? rec.案件名 : (s.caseName || ''))}`;
+  box.innerHTML = e.cases.map((c, ci) => {
+    const rec = osFindRecord(c.no);
+    const title = `No.${escapeHtml(c.no)} ${escapeHtml(rec ? rec.案件名 : (c.caseName || ''))}`;
     const sub = rec ? [rec.発注元, rec.現場住所].filter(Boolean).join(' / ') : '';
-    const moneyAttrs = `type="text" inputmode="numeric" autocomplete="off" data-index="${i}" style="width:100%; text-align:right;"`;
+    const hasFee = osCaseHasFee(e, c);
+    const moneyAttrs = `type="text" inputmode="numeric" autocomplete="off" data-case-index="${ci}" style="width:100%; text-align:right;"`;
+    const setLines = c.sets.map((s, si) => `
+        <div class="os-set-line">
+          <div class="os-set-fields">
+            <label class="os-set-field os-set-wide">
+              <span class="os-field-label">工事内容${c.sets.length > 1 ? `（${si + 1}）` : ''}</span>
+              <select data-case-index="${ci}" data-set-index="${si}" data-set-field="content" style="width:100%;">${buildOptionsHtml(contentList, { currentVal: s.content })}</select>
+            </label>
+            ${hasFee ? `
+            <label class="os-set-field">
+              <span class="os-field-label">請求金額（円）</span>
+              <input ${moneyAttrs} data-set-index="${si}" data-set-field="billing" value="${escapeAttr(formatMoney(s.billing))}" placeholder="例：120,000">
+            </label>
+            <label class="os-set-field">
+              <span class="os-field-label"><span>外注費（円）</span><span class="os-req">必須</span></span>
+              <input ${moneyAttrs} data-set-index="${si}" data-set-field="fee" value="${escapeAttr(formatMoney(s.fee))}" placeholder="例：84,000">
+            </label>` : ''}
+          </div>
+          ${c.sets.length > 1 ? `<button type="button" class="os-icon-btn os-set-remove" data-os-action="remove-set" data-case-index="${ci}" data-set-index="${si}" aria-label="この工事セットを外す"><span class="material-symbols-outlined">close</span></button>` : ''}
+        </div>`).join('');
     return `
     <div class="os-set-card">
       <div class="os-set-head">
@@ -882,23 +943,16 @@ function osRenderSetList() {
           <div class="os-link-title">${title}</div>
           ${sub ? `<div class="os-link-sub">${escapeHtml(sub)}</div>` : ''}
         </div>
-        <button type="button" class="os-icon-btn" data-os-action="remove-set" data-index="${i}" aria-label="この工事セットを外す"><span class="material-symbols-outlined">close</span></button>
+        <button type="button" class="os-icon-btn" data-os-action="remove-case" data-case-index="${ci}" aria-label="この案件を外す"><span class="material-symbols-outlined">close</span></button>
       </div>
-      <div class="os-set-fields">
-        <label class="os-set-field os-set-wide">
-          <span class="os-field-label">工事内容</span>
-          <select data-index="${i}" data-set-field="content" style="width:100%;">${buildOptionsHtml(contentList, { currentVal: s.content })}</select>
-        </label>
-        ${perCase ? `
-        <label class="os-set-field">
-          <span class="os-field-label">請求金額（円）</span>
-          <input ${moneyAttrs} data-set-field="billing" value="${escapeAttr(formatMoney(s.billing))}" placeholder="例：120,000">
-        </label>
-        <label class="os-set-field">
-          <span class="os-field-label"><span>外注費（円）</span><span class="os-req">必須</span></span>
-          <input ${moneyAttrs} data-set-field="fee" value="${escapeAttr(formatMoney(s.fee))}" placeholder="例：84,000">
-        </label>` : ''}
-      </div>
+      ${isDaily ? `
+      <label class="os-check os-sep-toggle">
+        <input type="checkbox" data-case-separate data-case-index="${ci}" ${c.separate ? 'checked' : ''}>
+        <span>別料金（日当とは別に、外注費を入力する）</span>
+      </label>
+      ${c.separate ? '' : '<div class="os-note">この案件は日当に含まれます（外注費は入力しません）。</div>'}` : ''}
+      ${setLines}
+      <button type="button" class="os-mini-btn os-add-set" data-os-action="add-set" data-case-index="${ci}">＋ 工事セットを追加（${c.sets.length}/${max}）</button>
     </div>`;
   }).join('');
   osUpdateAmountPreview();
@@ -956,7 +1010,7 @@ function osRenderPicker() {
   box.innerHTML = shown.map(c => {
     const periods = c.slots.filter(s => s.start).map(s =>
       osShortDate(s.start) + (s.end && s.end !== s.start ? '〜' + osShortDate(s.end) : '')).join('、');
-    const addedCount = e.sets.filter(s => s.no === String(c.rec.No)).length;
+    const added = e.cases.some(x => x.no === String(c.rec.No)); // 同じ案件は1つのカードにまとめる（工事セットは、カードの中に追加する）
     return `
     <div class="os-cand">
       <div class="os-cand-head">
@@ -965,7 +1019,7 @@ function osRenderPicker() {
           ${periods ? `<div class="os-link-sub">施工予定：${escapeHtml(periods)}</div>` : ''}
         </div>
         ${c.matchDate ? '<span class="os-match">施工期間一致</span>' : ''}
-        <button type="button" class="os-add-btn" data-os-action="add-set" data-no="${escapeAttr(c.rec.No)}">${addedCount > 0 ? `追加（追加済${addedCount}）` : '追加'}</button>
+        <button type="button" class="os-add-btn" ${added ? 'disabled' : ''} data-os-action="add-case" data-no="${escapeAttr(c.rec.No)}">${added ? '追加済' : '追加'}</button>
       </div>
     </div>`;
   }).join('') + (result.list.length > shown.length
@@ -973,37 +1027,29 @@ function osRenderPicker() {
 }
 
 // ---------------------------------------------------------------------
-// 同じ担当者・同じ作業日の既存データ（日当の自動表示・二重登録の防止）
+// 同じ担当者・同じ作業日の既存データ（自動で開く・二重登録の防止）
 // ---------------------------------------------------------------------
 
 /**
  * 新規登録中に、担当者・作業日が決まったら、同じ組み合わせの既存データを探す。
- *   1人で1件 … その作業日を自動で開き、日当（方式）を表示する。入力中の工事セットは引き継ぐ
- *   1人で複数 … 案内を出して、どれを開くか選んでもらう
- *   2人以上   … 一括登録。同じ日の記録がある人を案内する（その人は一括登録の対象外になる）
+ *   1人で既存あり … その1日分を自動で開き、日当（方式）を表示する。入力中の案件は引き継ぐ
+ *   2人以上       … 一括登録。同じ日の記録がある人を案内する（その人は一括登録の対象外になる）
  */
 async function osCheckDuplicates() {
   const e = OutsourceState.editor;
-  if (!e || e.dayId) return; // 編集中は確認しない
+  if (!e || osIsEdit(e)) return; // 編集中は確認しない
   const ids = e.workerIds || [];
-  if (ids.length === 0 || !e.date) { e.duplicates = []; e.bulkDuplicates = []; osRenderDupBanner(); return; }
-  if (ids.length >= 2) { e.duplicates = []; await osCheckBulkDuplicates(); return; }
+  if (ids.length === 0 || !e.date) { e.bulkDuplicates = []; osRenderDupBanner(); return; }
+  if (ids.length >= 2) { await osCheckBulkDuplicates(); return; }
 
   e.bulkDuplicates = [];
-  if (e.allowDuplicate) return; // 「別の作業として入力」を選んだ後は、確認しない
-  const workerId = ids[0];
-  const key = workerId + '|' + e.date;
+  const key = ids[0] + '|' + e.date;
   e.dupKey = key;
   osBusyStart('同じ日の記録を確認中...');
   try {
-    const res = await Api.outsourceFindDays(workerId, e.date);
-    if (OutsourceState.editor !== e || e.dupKey !== key || e.dayId) return; // 確認中に状況が変わっていたら捨てる
-    e.duplicates = res.days || [];
-    if (e.duplicates.length === 1) {
-      await osOpenExistingDay(e.duplicates[0].dayId, true);
-    } else {
-      osRenderDupBanner();
-    }
+    const res = await Api.outsourceFindDays(ids[0], e.date);
+    if (OutsourceState.editor !== e || e.dupKey !== key || osIsEdit(e)) return; // 確認中に状況が変わっていたら捨てる
+    if ((res.days || []).length > 0) await osOpenExistingDay(res.days[0].dayKey, true);
   } catch (err) {
     console.warn('同日データの確認に失敗しました:', err.message); // 保存時にサーバーが確認するため、ここでは止めない
   } finally {
@@ -1020,7 +1066,7 @@ async function osCheckBulkDuplicates() {
   osBusyStart('同じ日の記録を確認中...');
   try {
     const res = await Api.outsourceFindDaysBulk(ids, e.date);
-    if (OutsourceState.editor !== e || e.dupKey !== key || e.dayId) return;
+    if (OutsourceState.editor !== e || e.dupKey !== key || osIsEdit(e)) return;
     const byWorker = res.byWorker || {};
     e.bulkDuplicates = ids.filter(id => (byWorker[id] || []).length > 0).map(id => {
       const w = OutsourceState.workers.find(x => x.id === id);
@@ -1034,75 +1080,74 @@ async function osCheckBulkDuplicates() {
   }
 }
 
-/** 同日データの案内を表示する（自動で開いたとき、複数あるときの選択、一括登録での重複） */
+/** 同日データの案内を表示する（自動で開いたとき、一括登録での重複） */
 function osRenderDupBanner() {
   const e = OutsourceState.editor;
   const banner = document.getElementById('osDupBanner');
   if (!banner || !e) return;
 
-  // 既存の作業日を自動で開いた直後の案内
+  // 既存の1日分を自動で開いた直後の案内
   if (e.autoOpened) {
     banner.innerHTML = `
       <div class="os-dup">
         <div class="os-dup-title"><span class="material-symbols-outlined">info</span> 同じ担当者・同じ作業日の記録を開きました</div>
-        <div class="os-note">${escapeHtml(e.payMode)}方式の記録です。工事セットを追加して保存してください。</div>
-        <button type="button" class="os-dup-btn" data-os-action="separate-new">別の作業（別料金など）として新しく入力する</button>
+        <div class="os-note">${escapeHtml(e.payMode)}方式の記録です。案件を追加して保存してください。日当とは別の料金は、その案件を「別料金」にして外注費を入力します。</div>
       </div>`;
     return;
   }
 
   // 一括登録：同じ作業日の記録が既にある人
-  if (!e.dayId && e.workerIds.length >= 2 && e.bulkDuplicates && e.bulkDuplicates.length > 0) {
+  if (!osIsEdit(e) && e.workerIds.length >= 2 && e.bulkDuplicates && e.bulkDuplicates.length > 0) {
     banner.innerHTML = `
       <div class="os-dup">
         <div class="os-dup-title"><span class="material-symbols-outlined">warning</span> 同じ作業日の記録が既にある人がいます</div>
         <div class="os-note">${e.bulkDuplicates.map(d => escapeHtml(d.name)).join('、')}<br>
           一括登録では、この人たちは登録されません（既存の記録は変更しません）。個別に開いて、案件を追加してください。</div>
-        <label class="os-check"><input type="checkbox" id="osAllowDup" ${e.allowDuplicate ? 'checked' : ''}> この人たちも、別の作業（別料金など）として新しく登録する</label>
       </div>`;
-    document.getElementById('osAllowDup').addEventListener('change', (ev) => { e.allowDuplicate = ev.target.checked; });
     return;
   }
-
-  if (!e.duplicates || e.duplicates.length === 0 || e.dayId) { banner.innerHTML = ''; return; }
-  banner.innerHTML = `
-    <div class="os-dup">
-      <div class="os-dup-title"><span class="material-symbols-outlined">warning</span> 同じ担当者・同じ作業日のデータが既にあります</div>
-      ${e.duplicates.map(d => `
-        <button type="button" class="os-dup-btn" data-os-action="open-existing" data-day-id="${escapeAttr(d.dayId)}">
-          開いて工事セットを追加する：${escapeHtml(d.payMode)}・${osYen(d.amount)}・${escapeHtml(d.payStatus)}・工事セット${d.setCount}件${d.category ? '・' + escapeHtml(d.category) : ''}
-        </button>`).join('')}
-      <label class="os-check"><input type="checkbox" id="osAllowDup" ${e.allowDuplicate ? 'checked' : ''}> 別の作業（別料金など）として新しく入力する</label>
-    </div>`;
-  document.getElementById('osAllowDup').addEventListener('change', (ev) => { e.allowDuplicate = ev.target.checked; });
+  banner.innerHTML = '';
 }
 
 /**
- * 既存の作業日を開き、いま画面で入力している工事セットを、その作業日に加える
- *   auto … true のとき、自動で開いた扱い（案内に「別の作業として入力」を出す）
+ * 既存の1日分を開き、いま画面で入力している案件を、その1日分に加える
+ *   ・同じ案件が既にあれば、その案件のカードへ工事セットを足す（5件まで）
+ *   auto … true のとき、自動で開いた扱い（案内を出す）
  */
-async function osOpenExistingDay(dayId, auto = false) {
+async function osOpenExistingDay(dayKey, auto = false) {
   const e = OutsourceState.editor;
-  const pending = e.sets.slice();                 // いま入力中の工事セット（既存へ加える）
-  const keep = { date: e.date, workerId: e.workerId, workerIds: (e.workerIds || []).slice(), category: e.category }; // 「別の作業として入力」で戻すための値
+  const pending = e.cases.slice();                 // いま入力中の案件（既存へ加える）
+  const keep = { date: e.date, workerId: e.workerId, workerIds: (e.workerIds || []).slice() }; // 担当者・作業日を変えたとき、戻すための値
   try {
-    const res = await Api.outsourceDayGet(dayId);
+    const k = osSplitDayKey(dayKey);
+    const res = await Api.outsourceDayGet(k.workerId, k.date);
     osApplyDayToEditor(e, res.day);
-    e.sets = e.sets.concat(pending);
+
+    let overflow = false;
+    pending.forEach(p => {
+      const ex = e.cases.find(c => c.no === p.no);
+      if (!ex) { e.cases.push(p); return; }
+      p.sets.forEach(s => {
+        if (ex.sets.length < OutsourceState.maxSets) ex.sets.push(s); else overflow = true;
+      });
+    });
     e.requestId = osNewRequestId();
-    e.duplicates = [];
     e.autoOpened = auto ? { pending: pending, keep: keep } : null;
     document.getElementById('osCancelDayBtn').style.display = '';
     osRenderEditor();
-    showToast(auto ? `同じ日の記録を開きました（${e.payMode}）。` : '既存の作業日を開きました。内容を確認して保存してください。');
+    showToast(auto ? `同じ日の記録を開きました（${e.payMode}）。` : '既存の記録を開きました。内容を確認して保存してください。');
+    if (overflow) {
+      Swal.fire({ icon: 'warning', title: '工事セットを追加できませんでした',
+        text: `1つの案件の工事セットは${OutsourceState.maxSets}件までです。入力中の一部の工事セットは、追加されていません。` });
+    }
   } catch (err) {
     osShowError(err, '既存データを開けませんでした。');
   }
 }
 
 /**
- * 自動で開いた既存の記録から離れて、新規入力の状態に戻す。入力中だった工事セットは引き継ぐ
- *   changes … 戻したあとに上書きする値（例：{ date: '2026-12-06' } や { allowDuplicate: true }）
+ * 自動で開いた既存の記録から離れて、新規入力の状態に戻す。入力中だった案件は引き継ぐ
+ *   changes … 戻したあとに上書きする値（例：{ date: '2026-12-06' }）
  */
 function osLeaveAutoOpened(changes) {
   const e = OutsourceState.editor;
@@ -1112,18 +1157,12 @@ function osLeaveAutoOpened(changes) {
   fresh.date = info.keep.date;
   fresh.workerId = info.keep.workerId;
   fresh.workerIds = (info.keep.workerIds || []).slice();
-  fresh.category = info.keep.category;
-  fresh.sets = info.pending;
+  fresh.cases = info.pending;
   Object.assign(fresh, changes);
   OutsourceState.editor = fresh;
   document.getElementById('osCancelDayBtn').style.display = 'none';
   osRenderEditor();
-  osCheckDuplicates(); // allowDuplicate が true のときは、確認しない
-}
-
-/** 自動で開いた記録ではなく、別の作業（別料金など）として新しく入力し直す */
-function osStartSeparateNew() {
-  osLeaveAutoOpened({ allowDuplicate: true }); // 同じ担当者・同じ日でも、新しい作業として作る
+  osCheckDuplicates();
 }
 
 // ---------------------------------------------------------------------
@@ -1138,42 +1177,62 @@ function osHandleEditorClick(ev) {
   if (action === 'close-editor') osCloseEditor();
   else if (action === 'save') osSaveEditor();
   else if (action === 'cancel-day') osCancelDay();
-  else if (action === 'open-existing') osOpenExistingDay(btn.dataset.dayId);
-  else if (action === 'separate-new') osStartSeparateNew();
   else if (action === 'workers-all' && e) osSetAllWorkers(true);
   else if (action === 'workers-none' && e) osSetAllWorkers(false);
-  else if (action === 'add-set' && e) {
-    e.sets.push(osNewSetFor(btn.dataset.no, e.date));
-    osRenderSetList();
+  else if (action === 'add-case' && e) {
+    if (e.cases.some(c => c.no === String(btn.dataset.no))) return; // 同じ案件は1つのカードにまとめる
+    e.cases.push(osNewCaseFor(btn.dataset.no, e.date));
+    osRenderCaseList();
     osRenderPicker();
   }
-  else if (action === 'remove-set' && e) {
-    e.sets.splice(Number(btn.dataset.index), 1);
-    osRenderSetList();
+  else if (action === 'remove-case' && e) {
+    e.cases.splice(Number(btn.dataset.caseIndex), 1);
+    osRenderCaseList();
     osRenderPicker();
+  }
+  else if (action === 'add-set' && e) {
+    const c = e.cases[Number(btn.dataset.caseIndex)];
+    // 1つの案件の工事セットは、5件まで。6件目を追加しようとしたら、警告を出して知らせる（サーバーも6件以上は保存しない）
+    if (c.sets.length >= OutsourceState.maxSets) {
+      Swal.fire({ icon: 'warning', title: `工事セットは${OutsourceState.maxSets}件までです`,
+        text: `1つの案件に追加できる工事セットは${OutsourceState.maxSets}件までです。これ以上は追加できません。` });
+      return;
+    }
+    c.sets.push({ content: '', billing: '', fee: '' });
+    osRenderCaseList();
+  }
+  else if (action === 'remove-set' && e) {
+    const c = e.cases[Number(btn.dataset.caseIndex)];
+    if (c.sets.length > 1) c.sets.splice(Number(btn.dataset.setIndex), 1);
+    osRenderCaseList();
   }
 }
 
 /**
  * 外注費が「標準額（請求金額 × 外注費支払率、端数切り捨て）」と異なる工事セットがあれば、保存前に確認する
- *   ・案件別方式のときだけ。支払率が未設定なら、確認しない
- *   ・編集では、開いた後に金額を変更したセットだけが対象（変更していないセットは、確認しない）
+ *   ・外注費を入力する案件のみ。支払率が未設定なら、確認しない
+ *   ・編集では、開いた後に金額を変更した工事セットだけが対象（変更していないものは、確認しない）
  *   戻り値：保存してよければ true、入力に戻るなら false
  */
 async function osConfirmFeeMismatch(e) {
-  if (e.payMode !== OS_MODE_PER_CASE || OutsourceState.payRate === null) return true;
+  if (OutsourceState.payRate === null) return true;
 
-  const mismatches = e.sets
-    .filter(s => !s.orig || s.orig.billing !== s.billing || s.orig.fee !== s.fee)
-    .map(s => ({ set: s, expected: osCalcStandardFee(s.billing) }))
-    .filter(m => m.set.fee !== m.expected);
+  const mismatches = [];
+  e.cases.filter(c => osCaseHasFee(e, c)).forEach(c => {
+    c.sets.forEach((s, si) => {
+      const o = c.orig && c.orig[si];
+      if (o && o.billing === s.billing && o.fee === s.fee) return; // 変更していない
+      const expected = osCalcStandardFee(s.billing);
+      if (s.fee !== expected) mismatches.push({ c: c, s: s, expected: expected });
+    });
+  });
   if (mismatches.length === 0) return true;
 
   const yen = (digits) => digits === '' ? '（空欄）' : `${formatMoney(digits)}円`;
   const listHtml = mismatches.map(m => `
     <li style="margin-bottom:6px;">
-      <strong>No.${escapeHtml(m.set.no)} ${escapeHtml(m.set.caseName || '')}</strong>：請求金額 ${yen(m.set.billing)}<br>
-      標準額 ${yen(m.expected)} ／ 入力中の外注費 <strong>${yen(m.set.fee)}</strong>
+      <strong>No.${escapeHtml(m.c.no)} ${escapeHtml(m.c.caseName || '')}</strong>${m.s.content ? '（' + escapeHtml(m.s.content) + '）' : ''}：請求金額 ${yen(m.s.billing)}<br>
+      標準額 ${yen(m.expected)} ／ 入力中の外注費 <strong>${yen(m.s.fee)}</strong>
     </li>`).join('');
 
   const result = await Swal.fire({
@@ -1200,15 +1259,19 @@ function osSetAllWorkers(checked) {
 /** 入力内容の確認（サーバーでも確認するが、先に分かりやすく知らせる） */
 function osValidateEditor(e) {
   if (!e.date) return '作業日を入力してください。';
-  const hasWorker = e.dayId ? !!e.workerId : e.workerIds.length > 0;
+  const hasWorker = osIsEdit(e) ? !!e.workerId : e.workerIds.length > 0;
   if (!hasWorker) return '外注担当者を選択してください。';
   const isDaily = e.payMode === OS_MODE_DAILY;
   if (isDaily && osToInt(e.dailyWage) === null) return '日当は0以上の整数（円）で入力してください。';
   if (e.payStatus === '支払済' && !e.payDate) return '支払済の場合は、支払日を入力してください。';
-  if (e.sets.length === 0) return '作業した案件（工事セット）を1件以上追加してください。';
-  for (const s of e.sets) {
-    if (!isDaily && String(s.billing).trim() !== '' && osToInt(s.billing) === null) return `請求金額は0以上の整数で入力してください（案件No ${s.no}）。`;
-    if (!isDaily && osToInt(s.fee) === null) return `外注費を入力してください（案件No ${s.no}）。`;
+  if (e.cases.length === 0) return '作業した案件を1件以上追加してください。';
+  for (const c of e.cases) {
+    if (c.sets.length === 0 || c.sets.length > OutsourceState.maxSets) return `工事セットは1〜${OutsourceState.maxSets}件にしてください（案件No ${c.no}）。`;
+    if (!osCaseHasFee(e, c)) continue;
+    for (const s of c.sets) {
+      if (String(s.billing).trim() !== '' && osToInt(s.billing) === null) return `請求金額は0以上の整数で入力してください（案件No ${c.no}）。`;
+      if (osToInt(s.fee) === null) return `外注費を入力してください（案件No ${c.no}）。日当に含める案件は、「別料金」のチェックを外してください。`;
+    }
   }
   return '';
 }
@@ -1220,17 +1283,17 @@ async function osSaveEditor() {
   const message = osValidateEditor(e);
   if (message) { Swal.fire({ icon: 'warning', title: '入力を確認してください', text: message }); return; }
 
-  // 案件別方式で、外注費が標準額と違うセットがあれば、確認する
+  // 外注費が標準額と違う工事セットがあれば、確認する
   if (!(await osConfirmFeeMismatch(e))) return;
 
   // 複数の担当者への一括登録は、取り消しにくいので、保存の前に確認する
-  const isBulk = !e.dayId && e.workerIds.length >= 2;
+  const isBulk = !osIsEdit(e) && e.workerIds.length >= 2;
   if (isBulk) {
     const names = e.workerIds.map(id => (OutsourceState.workers.find(w => w.id === id) || { name: id }).name);
     const ok = await Swal.fire({
       icon: 'question', title: `${names.length}人に、同じ内容で登録します`,
       html: `<div style="text-align:left; font-size:14px;">${names.map(escapeHtml).join('、')}</div>
-             <div style="margin-top:10px; font-size:14px;">作業日：${escapeHtml(osShortDate(e.date))}／${escapeHtml(e.payMode)}方式／工事セット${e.sets.length}件</div>`,
+             <div style="margin-top:10px; font-size:14px;">作業日：${escapeHtml(osShortDate(e.date))}／${escapeHtml(e.payMode)}方式／案件${e.cases.length}件</div>`,
       showCancelButton: true, confirmButtonText: '登録する', cancelButtonText: 'やめる', confirmButtonColor: '#2ecc71'
     });
     if (!ok.isConfirmed) return;
@@ -1243,27 +1306,31 @@ async function osSaveEditor() {
   osSetEditorBusy(true, isBulk ? `${e.workerIds.length}人分を登録中...` : '保存中...');
   try {
     const payload = {
-      dayId: e.dayId || '', date: e.date, category: e.category.trim(),
-      payMode: e.payMode, dailyWage: isDaily ? osToInt(e.dailyWage) : '',   // 方式で使わない側は、空にして送る
-      payStatus: e.payStatus, payDate: e.payStatus === '支払済' ? e.payDate : '',
-      note: e.note.trim(), requestId: e.requestId,
-      sets: e.sets.map(s => ({
-        linkId: s.linkId, no: s.no, content: s.content.trim(),
-        billing: (isDaily || String(s.billing).trim() === '') ? '' : osToInt(s.billing), // 日当方式では、請求金額は扱わない（空で送る）
-        fee: isDaily ? '' : osToInt(s.fee)
-      })),
-      allowDuplicate: e.allowDuplicate, expectedUpdatedAt: e.updatedAt
+      date: e.date, payStatus: e.payStatus, payDate: e.payStatus === '支払済' ? e.payDate : '',
+      note: e.note.trim(), requestId: e.requestId, expectedUpdatedAt: e.updatedAt,
+      dailyWage: isDaily ? osToInt(e.dailyWage) : '',     // 案件別方式は、日当を空にして送る
+      cases: e.cases.map(c => {
+        const hasFee = osCaseHasFee(e, c); // 日当に含む案件は、外注費・請求金額を空にして送る
+        return {
+          rowId: c.rowId, no: c.no,
+          sets: c.sets.map(s => ({
+            content: s.content.trim(),
+            billing: hasFee && String(s.billing).trim() !== '' ? osToInt(s.billing) : '',
+            fee: hasFee ? osToInt(s.fee) : ''
+          }))
+        };
+      })
     };
-    if (isBulk) payload.workerIds = e.workerIds; else payload.workerId = e.dayId ? e.workerId : e.workerIds[0];
+    if (osIsEdit(e)) { payload.original = e.original; payload.workerId = e.workerId; }
+    else if (isBulk) payload.workerIds = e.workerIds;
+    else payload.workerId = e.workerIds[0];
     const res = await Api.outsourceDaySave(payload);
 
-    // サーバーの確認：同じ担当者・同じ作業日が既にある（保存はされていない）
+    // サーバーの確認：同じ担当者・同じ作業日が既にある（保存はされていない）。既存を開いて、案件を追加する
     if (res.needsConfirm) {
-      e.duplicates = res.duplicates || [];
-      osRenderDupBanner();
-      document.getElementById('osEditorBody').scrollTo({ top: 0, behavior: 'smooth' });
-      Swal.fire({ icon: 'info', title: '同じ担当者・同じ作業日のデータがあります',
-        text: '上の案内から「開いて工事セットを追加」するか、別の作業として入力する場合はチェックを入れて、もう一度保存してください。' });
+      await Swal.fire({ icon: 'info', title: '同じ担当者・同じ作業日の記録があります',
+        text: '既存の記録を開きます。内容を確認して、もう一度保存してください。' });
+      await osOpenExistingDay(res.existing.dayKey, true);
       return;
     }
 
@@ -1303,7 +1370,7 @@ async function osShowBulkResult(res) {
 
 async function osCancelDay() {
   const e = OutsourceState.editor;
-  if (!e || !e.dayId) return;
+  if (!e || !osIsEdit(e)) return;
   const res = await Swal.fire({
     icon: 'warning', title: 'この外注作業を取り消しますか？',
     text: 'データは削除されず「取消」として残ります（履歴にも記録されます）。一覧と集計からは外れます。',
@@ -1312,7 +1379,7 @@ async function osCancelDay() {
   if (!res.isConfirmed) return;
   osSetEditorBusy(true, '取り消し中...');
   try {
-    await Api.outsourceDayCancel(e.dayId, e.updatedAt);
+    await Api.outsourceDayCancel(e.original.workerId, e.original.date, e.updatedAt);
     osCloseEditor();
     osAfterDataChanged();
     showToast('外注作業を取り消しました。');
@@ -1363,7 +1430,7 @@ async function renderCaseOutsourceInfo(no) {
       return;
     }
     target.innerHTML = '<span class="os-case-has">外注作業：</span>' + items.map(i => `
-      <button type="button" class="os-case-link" onclick="openOutsourceEditor('${escapeForJsAttr(i.dayId)}')">
+      <button type="button" class="os-case-link" onclick="openOutsourceEditor('${escapeForJsAttr(i.dayKey)}')">
         ${osShortDate(i.date)} ${escapeHtml(i.workerName)}${i.payStatus === '未払い' ? '<small>未払い</small>' : ''}
       </button>`).join('');
   } catch (err) {
