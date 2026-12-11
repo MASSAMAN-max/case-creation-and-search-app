@@ -834,7 +834,6 @@ body.os-open .swal2-container { z-index: 7000 !important; }
 .os-amount-box b { font-size: 22px; color: #15803d; }
 
 /* 工事セット（案件ごとの入力） */
-.os-set-card { border: 1px solid #e5e9f0; border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; background: #f8fafc; }
 .os-set-head { display: flex; align-items: flex-start; gap: 8px; }
 .os-set-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; margin-top: 8px; }
 .os-set-field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-weight: bold; color: #334155; }
@@ -871,15 +870,8 @@ body.os-open .swal2-container { z-index: 7000 !important; }
 
 /* ---- 担当者の複数選択（新規登録） ---- */
 .os-wide { grid-column: 1 / -1; }
-.os-worker-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
 .os-mini-btn { border: 1px solid #cbd5e1; background: #fff; color: #334155; border-radius: 8px; padding: 4px 10px; font: inherit; font-size: 13px; cursor: pointer; }
 .os-mini-btn:hover { background: #f1f5f9; }
-.os-worker-grid { display: flex; flex-wrap: wrap; gap: 8px; }
-.os-chip-check { display: inline-flex; align-items: center; cursor: pointer; }
-.os-chip-check input { position: absolute; opacity: 0; pointer-events: none; }
-.os-chip-check span { border: 1px solid #cbd5e1; background: #fff; border-radius: 999px; padding: 6px 14px; font-size: 15px; user-select: none; }
-.os-chip-check input:checked + span { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: bold; }
-.os-chip-check input:focus-visible + span { outline: 2px solid #1d4ed8; outline-offset: 2px; }
 
 /* ---- 案件カードの中の工事セット（最大5件）・別料金のチェック ---- */
 .os-set-line { display: flex; align-items: flex-start; gap: 8px; margin-top: 8px; padding-top: 8px; border-top: 1px dashed #dbe3ee; }
@@ -887,6 +879,31 @@ body.os-open .swal2-container { z-index: 7000 !important; }
 .os-set-remove { width: 32px; height: 32px; margin-top: 22px; }
 .os-sep-toggle { margin: 6px 0 2px; font-weight: bold; }
 .os-add-set { margin-top: 8px; }
+
+/* ---- 案件ごとの色分け（案件カード・候補一覧の追加済みの行で共通。工事セットと同じ6色） ---- */
+.os-case-color-1 { --case-accent: #1976D2; --case-tint: #E3F2FD; }
+.os-case-color-2 { --case-accent: #2E7D32; --case-tint: #E8F5E9; }
+.os-case-color-3 { --case-accent: #EF6C00; --case-tint: #FFF3E0; }
+.os-case-color-4 { --case-accent: #7B1FA2; --case-tint: #F3E5F5; }
+.os-case-color-5 { --case-accent: #00838F; --case-tint: #E0F7FA; }
+.os-case-color-6 { --case-accent: #C2185B; --case-tint: #FCE4EC; }
+.os-set-card { border: 1px solid #e5e9f0; border-left: 5px solid var(--case-accent, #cbd5e1); border-radius: 12px;
+  padding: 10px 12px; margin-bottom: 10px; background: var(--case-tint, #f8fafc); }
+.os-case-badge { display: inline-block; background: var(--case-accent, #64748b); color: #fff; font-size: 12px; font-weight: bold;
+  padding: 1px 10px; border-radius: 12px; margin-bottom: 2px; }
+.os-cand-added { background: var(--case-tint); border-left: 5px solid var(--case-accent); border-radius: 8px; padding-left: 8px; }
+
+/* ---- 案件ごとの作業日（複数）・日当 ---- */
+.os-case-dates { margin-top: 8px; }
+.os-date-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 6px; }
+.os-date-chip { display: inline-flex; align-items: center; gap: 2px; background: #fff; border: 1px solid var(--case-accent, #cbd5e1);
+  color: #1e293b; border-radius: 999px; padding: 2px 4px 2px 12px; font-size: 14px; font-weight: bold; }
+.os-date-chip button { border: none; background: transparent; color: #ef4444; cursor: pointer; font-size: 18px; line-height: 1; padding: 0 6px; }
+.os-date-add { display: flex; gap: 8px; align-items: center; }
+.os-date-add input { flex: 1; min-width: 0; }
+.os-wage-row { margin-top: 10px; padding-top: 8px; border-top: 1px dashed #dbe3ee; }
+/* 入力不可の欄（日当と外注費は、どちらか一方だけ入力できる） */
+.os-editor-body input:disabled { background: #e2e8f0; color: #94a3b8; cursor: not-allowed; }
 
 /* スマホ：入力画面を全画面にする */
 @media (max-width: 600px) {
