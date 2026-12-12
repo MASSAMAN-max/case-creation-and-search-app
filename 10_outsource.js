@@ -29,6 +29,12 @@
 //   登録は「担当者 × 作業日」ごとの結果で返り、エラーになった日（同じ案件が既にある日、日当が重複する日など）は、
 //   その日だけ登録されない。一度に登録できるのは、担当者 × 案件 × 作業日 で60行まで
 //
+// 【月の表示方式（暦月／20日締め）】
+//   月バーの上の切替ボタンで、「暦月」（1日〜末日）と「20日締め」（前月21日〜当月20日）をワンタッチで切り替える。
+//   ・20日締めの月の呼び方：「12月締め」＝12/21〜翌1/20（作業日で判定）。集計（総額・担当者別・支払日別）も、その期間で行う
+//   ・集計はGAS側（13_外注費管理.js の outsourceMonthList）。締め日（OS_CLOSING_DAY）は、GAS側の OUTSOURCE_CLOSING_DAY と同じ値にすること
+//   ・メモリ保存は、方式ごとに別のキーで持つ（osMonthKey）
+//
 // 【読み込みの高速化（メモリ保存）】
 //   月別一覧は、読み込んだ月をメモリに保存する（画面を閉じるか、再読み込みするまで）。
 //   同じ月を開き直すと、保存済みの内容をすぐ表示し、裏で最新を取得して、変わっていれば表示を更新する。
@@ -61,13 +67,14 @@ const OutsourceState = {
   workers: [],           // 外注担当者（[{id, name}]）。権限「外注」のユーザー
   maxSets: 5,            // 1つの案件に追加できる工事セットの上限（GASが返す値。初期値は、念のための既定値）
   payRate: null,         // 外注費支払率（例：0.7）。未設定・不正なら null（外注費の自動入力と確認をしない）
-  month: '',             // 表示中の月（yyyy-MM）
+  month: '',             // 表示中の月（yyyy-MM）。20日締めのときは「締めの月」（12月締め＝12/21〜翌1/20）
+  closing: false,        // true：20日締めの期間で表示 ／ false：暦月で表示
   monthData: null,       // 月別一覧のGAS応答（days／summary／byWorker／byPayDate）
   filter: { workerId: '', payStatus: '' }, // 一覧の絞り込み（画面上だけで行う）
   linkMap: null,         // 案件No → 外注作業の一覧（案件カード表示用）
   linkMapPromise: null,  // 読み込み中のPromise（二重に読みに行かないため）
-  monthCache: {},        // 読み込み済みの月別一覧（"yyyy-MM" → { data, fetchedAt }）。メモリだけに保存する
-  monthFetching: {},     // 読み込み中の月（"yyyy-MM" → Promise）。同じ月を二重に読みに行かないため
+  monthCache: {},        // 読み込み済みの月別一覧（osMonthKey の値 → { data, fetchedAt }）。メモリだけに保存する
+  monthFetching: {},     // 読み込み中の月（osMonthKey の値 → Promise）。同じ月を二重に読みに行かないため
   busyCount: 0,          // 通信中の処理の数（0のとき、処理中の表示を消す）
   editor: null           // 入力・編集画面の状態（開いている間だけ）
 };
@@ -75,6 +82,9 @@ const OutsourceState = {
 // 報酬方式の値（GAS側の OUTSOURCE_MODE_* と同じ）
 const OS_MODE_DAILY = '日当';
 const OS_MODE_PER_CASE = '案件別';
+
+// 外注費の締め日（毎月）。GAS側の OUTSOURCE_CLOSING_DAY と同じ値にすること
+const OS_CLOSING_DAY = 20;
 
 // 案件の選択候補に出す最大件数（多すぎると探しにくいため）
 const OUTSOURCE_MAX_CANDIDATES = 30;
@@ -108,6 +118,37 @@ function osShiftMonth(month, delta) {
   const [y, m] = month.split('-').map(Number);
   const d = new Date(y, m - 1 + delta, 1);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+/** メモリ保存・取得中の管理に使うキー（暦月と20日締めは、同じ月の番号でも別のデータ） */
+function osMonthKey(month, closing) {
+  return (closing ? 'closing:' : 'month:') + month;
+}
+
+/** 「今月」にあたる月。暦月は今日の月、20日締めは今日を含む期間の月（12/12 → 11月締め、12/25 → 12月締め） */
+function osCurrentMonthFor(closing) {
+  const today = osToday();
+  if (!closing) return today.slice(0, 7);
+  return Number(today.slice(8, 10)) > OS_CLOSING_DAY ? today.slice(0, 7) : osShiftMonth(today.slice(0, 7), -1);
+}
+
+/** 月の期間（作業日の範囲）を { start, end }（yyyy-MM-dd）で返す。GAS側の getOutsourcePeriod_ と同じ考え方 */
+function osPeriodOf(month, closing) {
+  if (!closing) {
+    const lastDay = new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0).getDate(); // 翌月0日＝当月末日
+    return { start: `${month}-01`, end: `${month}-${String(lastDay).padStart(2, '0')}` };
+  }
+  return {
+    start: `${osShiftMonth(month, -1)}-${String(OS_CLOSING_DAY + 1).padStart(2, '0')}`,
+    end: `${month}-${String(OS_CLOSING_DAY).padStart(2, '0')}`
+  };
+}
+
+/** 期間を「12/21〜1/20」の形にする */
+function osPeriodText(month, closing) {
+  const p = osPeriodOf(month, closing);
+  const md = d => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`;
+  return `${md(p.start)}〜${md(p.end)}`;
 }
 
 /** 保存1回ごとのリクエストID（再送されても二重登録しないための値。GAS側の形式：英数字・_・-、8〜80文字） */
@@ -223,12 +264,18 @@ function osEnsureDom() {
           </button>
         </div>
 
+        <!-- 表示方式の切替（暦月／20日締め） -->
+        <div class="os-mode-bar" role="group" aria-label="表示方式">
+          <button type="button" id="osModeMonth" class="os-mode-btn" data-os-action="mode-month">暦月</button>
+          <button type="button" id="osModeClosing" class="os-mode-btn" data-os-action="mode-closing">${OS_CLOSING_DAY}日締め</button>
+        </div>
         <div class="os-month-bar">
           <button type="button" class="os-icon-btn" data-os-action="prev-month" aria-label="前の月"><span class="material-symbols-outlined">chevron_left</span></button>
           <input type="month" id="osMonthInput">
           <button type="button" class="os-icon-btn" data-os-action="next-month" aria-label="次の月"><span class="material-symbols-outlined">chevron_right</span></button>
           <button type="button" class="btn os-today-btn" data-os-action="this-month">今月</button>
         </div>
+        <div id="osPeriodText" class="os-period-text"></div>
 
         <div id="osSummary"></div>
 
@@ -258,15 +305,19 @@ function osEnsureDom() {
           <button type="button" class="os-icon-btn" data-os-action="close-editor" aria-label="閉じる"><span class="material-symbols-outlined">close</span></button>
         </div>
         <div id="osEditorBody" class="os-editor-body"></div>
+        <!-- 下部は固定（本体だけがスクロールする）。外注費の合計も、ここに置く -->
         <div class="os-editor-foot">
-          <button type="button" id="osCancelDayBtn" class="btn os-danger-btn" data-os-action="cancel-day" style="display:none;">
-            <span class="material-symbols-outlined">block</span> この作業を取消
-          </button>
-          <span style="flex:1;"></span>
-          <button type="button" class="btn" data-os-action="close-editor" style="background:#e2e8f0;">閉じる</button>
-          <button type="button" id="osSaveBtn" class="btn btn-success" data-os-action="save">
-            <span class="material-symbols-outlined">save</span> 保存
-          </button>
+          <div class="os-foot-total">外注費の合計（見込み）<b id="osAmountPreview">¥0</b></div>
+          <div class="os-foot-actions">
+            <button type="button" id="osCancelDayBtn" class="btn os-danger-btn" data-os-action="cancel-day" style="display:none;">
+              <span class="material-symbols-outlined">block</span> この作業を取消
+            </button>
+            <span style="flex:1;"></span>
+            <button type="button" class="btn" data-os-action="close-editor" style="background:#e2e8f0;">閉じる</button>
+            <button type="button" id="osSaveBtn" class="btn btn-success" data-os-action="save">
+              <span class="material-symbols-outlined">save</span> 保存
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -323,7 +374,7 @@ async function openOutsourceScreen() {
       osBusyStart('読み込み中...');
       try { await osBootstrap(); } finally { osBusyEnd(); }
     }
-    await osLoadMonth(OutsourceState.month || osToday().slice(0, 7));
+    await osLoadMonth(OutsourceState.month || osCurrentMonthFor(OutsourceState.closing));
   } catch (err) {
     osShowError(err, '外注費管理の読み込みに失敗しました。');
   }
@@ -335,17 +386,35 @@ function osCloseScreen() {
   osUpdateBodyClass();
 }
 
-/** 月別一覧を、サーバーから取得してメモリに保存する（同じ月を取得中なら、その取得を待つ） */
-function osFetchMonth(month) {
-  if (OutsourceState.monthFetching[month]) return OutsourceState.monthFetching[month];
-  const promise = Api.outsourceMonthList(month)
+/** 月別一覧を、サーバーから取得してメモリに保存する（同じ月・同じ方式を取得中なら、その取得を待つ） */
+function osFetchMonth(month, closing) {
+  const key = osMonthKey(month, closing);
+  if (OutsourceState.monthFetching[key]) return OutsourceState.monthFetching[key];
+  const promise = Api.outsourceMonthList(month, closing)
     .then(data => {
-      OutsourceState.monthCache[month] = { data: data, fetchedAt: Date.now() };
+      OutsourceState.monthCache[key] = { data: data, fetchedAt: Date.now() };
       return data;
     })
-    .finally(() => { delete OutsourceState.monthFetching[month]; });
-  OutsourceState.monthFetching[month] = promise;
+    .finally(() => { delete OutsourceState.monthFetching[key]; });
+  OutsourceState.monthFetching[key] = promise;
   return promise;
+}
+
+/** 表示方式の切替ボタンの見た目と、集計期間の表示を、今の状態に合わせる */
+function osUpdateModeBar() {
+  const closing = OutsourceState.closing;
+  document.getElementById('osModeMonth').classList.toggle('active', !closing);
+  document.getElementById('osModeClosing').classList.toggle('active', closing);
+  document.getElementById('osPeriodText').textContent =
+    closing ? `集計期間：${osPeriodText(OutsourceState.month, true)}（作業日）` : '';
+}
+
+/** 表示方式（暦月／20日締め）を切り替える。今の月を見ていたときは、切り替え後も「今月」を表示する */
+function osSetClosingMode(closing) {
+  if (OutsourceState.closing === closing) return;
+  const wasCurrent = OutsourceState.month === osCurrentMonthFor(OutsourceState.closing);
+  OutsourceState.closing = closing;
+  osLoadMonth(wasCurrent ? osCurrentMonthFor(closing) : OutsourceState.month);
 }
 
 /**
@@ -354,9 +423,12 @@ function osFetchMonth(month) {
  *   ・未保存なら、「読み込み中」を出して取得する
  */
 async function osLoadMonth(month) {
+  const closing = OutsourceState.closing;
+  const key = osMonthKey(month, closing);
   OutsourceState.month = month;
   document.getElementById('osMonthInput').value = month;
-  const cached = OutsourceState.monthCache[month];
+  osUpdateModeBar();
+  const cached = OutsourceState.monthCache[key];
 
   if (cached) {
     OutsourceState.monthData = cached.data;
@@ -370,8 +442,8 @@ async function osLoadMonth(month) {
 
   osBusyStart(cached ? '最新の情報に更新中...' : '読み込み中...');
   try {
-    const fresh = await osFetchMonth(month);
-    if (OutsourceState.month !== month) return; // 取得中に別の月へ移動していたら、表示は更新しない（保存はされている）
+    const fresh = await osFetchMonth(month, closing);
+    if (OutsourceState.month !== month || OutsourceState.closing !== closing) return; // 取得中に別の月・別の方式へ移動していたら、表示は更新しない（保存はされている）
     if (!cached || JSON.stringify(cached.data) !== JSON.stringify(fresh)) {
       OutsourceState.monthData = fresh;
       osRenderSummary();
@@ -387,14 +459,15 @@ async function osLoadMonth(month) {
   } finally {
     osBusyEnd();
   }
-  osPrefetchMonths(month);
+  osPrefetchMonths(month, closing);
 }
 
-/** 前後の月を、先に読み込んでおく（月の切り替えを速くするため。失敗しても何もしない） */
-function osPrefetchMonths(month) {
+/** 前後の月（同じ表示方式）を、先に読み込んでおく（月の切り替えを速くするため。失敗しても何もしない） */
+function osPrefetchMonths(month, closing) {
   [osShiftMonth(month, -1), osShiftMonth(month, 1)].forEach(m => {
-    if (OutsourceState.monthCache[m] || OutsourceState.monthFetching[m]) return;
-    osFetchMonth(m).catch(() => {});
+    const key = osMonthKey(m, closing);
+    if (OutsourceState.monthCache[key] || OutsourceState.monthFetching[key]) return;
+    osFetchMonth(m, closing).catch(() => {});
   });
 }
 
@@ -427,7 +500,7 @@ function osRenderSummary() {
 
   document.getElementById('osSummary').innerHTML = `
     <div class="os-total-card">
-      <div class="os-total-label">${escapeHtml(OutsourceState.month.replace('-', '年'))}月の総外注費</div>
+      <div class="os-total-label">${escapeHtml(OutsourceState.month.replace('-', '年'))}月${OutsourceState.closing ? '締め' : ''}の総外注費</div>
       <div class="os-total-value">${osYen(s.total)}</div>
       <div class="os-total-break">
         <div><span>日当</span><b>${osYen(s.dailyTotal)}</b></div>
@@ -509,7 +582,9 @@ function osHandleScreenClick(e) {
   else if (action === 'edit') openOutsourceEditor(btn.dataset.dayKey);
   else if (action === 'prev-month') osLoadMonth(osShiftMonth(OutsourceState.month, -1));
   else if (action === 'next-month') osLoadMonth(osShiftMonth(OutsourceState.month, 1));
-  else if (action === 'this-month') osLoadMonth(osToday().slice(0, 7));
+  else if (action === 'this-month') osLoadMonth(osCurrentMonthFor(OutsourceState.closing));
+  else if (action === 'mode-month') osSetClosingMode(false);
+  else if (action === 'mode-closing') osSetClosingMode(true);
 }
 
 // =====================================================================
@@ -530,6 +605,8 @@ function osHandleScreenClick(e) {
 
 // 担当者リスト（トグル式ドロップダウン）のUID。04_form_parts.js の複数選択UIの要素IDに使う
 const OS_WORKER_LIST_UID = 'osWorkers';
+// 担当者が未選択のときの表示（支払状況と横並びにするため短くしている。複数選べることをここで伝える）
+const OS_WORKER_PLACEHOLDER = '選択（複数可）';
 // 新規登録で一度に作れる行数の上限（担当者数 × 案件数 × 作業日数）。GAS側の OUTSOURCE_MAX_BULK_ROWS と同じ値にすること
 const OS_MAX_BULK_ROWS = 60;
 // 案件の施工予定日を作業日の初期値にするときの日数の上限（これを超える長い施工期間は、開始日だけを入れる）
@@ -717,7 +794,7 @@ function osRenderEditor() {
   document.getElementById('osEditorBody').innerHTML = `
     <div class="os-form-grid">
       ${edit ? `
-      <div class="form-group">
+      <div class="form-group os-wide">
         <label>作業日 <span class="os-req">必須</span></label>
         <input type="date" id="osFDate" value="${escapeAttr(e.date)}" onclick="this.showPicker?.()">
       </div>` : ''}
@@ -739,12 +816,16 @@ function osRenderEditor() {
       <textarea id="osFNote" rows="2" maxlength="500">${escapeHtml(e.note)}</textarea>
     </div>
 
-    <div class="os-amount-box">外注費の合計（見込み）：<b id="osAmountPreview">¥0</b></div>
-
     <div class="os-section-title"><span class="material-symbols-outlined">assignment</span> 作業した案件（<span id="osCaseCount">0</span>件）</div>
-    <div class="os-note">日当は、案件の作業日1日ごとに適用されます。設定できるのは1つの案件だけで、他の案件の日当は0で固定されます。日当を入力すると外注費は入力できず、外注費を入力すると日当は入力できません。</div>
-    <div class="os-note">外注費は、その案件の全作業日の合計です（複数日のときは、最終日に計上します）。外注費も日当も空の案件は「日当に含む」扱いになり、同じ日に日当のある案件が必要です。工事セットは、1つの案件に${OutsourceState.maxSets}件まで追加できます。</div>
-    ${OutsourceState.payRate !== null ? `<div class="os-note">請求金額を入力すると、外注費に「請求金額 × ${OutsourceState.payRate}（端数切り捨て）」が自動入力されます（変更できます）。日当が入力されている案件では、自動入力しません。</div>` : ''}
+    <!-- 入力ルール（長い説明文は、ボタンを押したときだけ表示する） -->
+    <details class="os-rules">
+      <summary class="os-rules-btn"><span class="material-symbols-outlined">help</span> 入力ルール</summary>
+      <div class="os-rules-body">
+        <div class="os-note">日当は、案件の作業日1日ごとに適用されます。設定できるのは1つの案件だけで、他の案件の日当は0で固定されます。日当を入力すると外注費は入力できず、外注費を入力すると日当は入力できません。</div>
+        <div class="os-note">外注費は、その案件の全作業日の合計です（複数日のときは、最終日に計上します）。外注費も日当も空の案件は「日当に含む」扱いになり、同じ日に日当のある案件が必要です。工事セットは、1つの案件に${OutsourceState.maxSets}件まで追加できます。</div>
+        ${OutsourceState.payRate !== null ? `<div class="os-note">請求金額を入力すると、外注費に「請求金額 × ${OutsourceState.payRate}（端数切り捨て）」が自動入力されます（変更できます）。日当が入力されている案件では、自動入力しません。</div>` : ''}
+      </div>
+    </details>
     ${e.hiddenInvalidCount > 0 ? `<div class="os-note">※ 削除された案件の行が ${e.hiddenInvalidCount} 件あります（表示されません。保存しても残ります）。</div>` : ''}
     ${e.allCasesInvalid ? '<div class="os-note os-note-warn">※ 案件がすべて削除されています。内容の確認のみ行えます。</div>' : ''}
     ${e.dailyConflict ? '<div class="os-note os-note-warn">※ 日当が複数の行に入っています（集計では1回だけ数えます）。保存すると、最初の行だけに整理されます。</div>' : ''}
@@ -778,9 +859,9 @@ function osRenderWorkerField(e, workerOptions, extraWorkerOption) {
   }
   // 中身（トグルの一覧）は、描画後に osInitWorkerList() が作る
   return `
-      <div class="form-group os-wide">
-        <label>外注担当者（複数選択可） <span class="os-req">必須</span></label>
-        ${buildFilterMultiSelectHtml(OS_WORKER_LIST_UID, '外注担当者を選択')}
+      <div class="form-group">
+        <label>外注担当者 <span class="os-req">必須</span></label>
+        ${buildFilterMultiSelectHtml(OS_WORKER_LIST_UID, OS_WORKER_PLACEHOLDER)}
       </div>`;
 }
 
@@ -820,7 +901,7 @@ function osSyncWorkerSummary() {
   const ids = osGetCheckedWorkerIds();
   const names = ids.map(id => (OutsourceState.workers.find(w => w.id === id) || { name: id }).name);
   hidden.value = ids.join(',');
-  summary.textContent = names.length ? names.join('、') : '外注担当者を選択';
+  summary.textContent = names.length ? names.join('、') : OS_WORKER_PLACEHOLDER;
   summary.style.color = names.length ? '#1e293b' : '#94a3b8';
 }
 
@@ -985,7 +1066,7 @@ function osRenderCaseList() {
   box.innerHTML = e.cases.map((c, ci) => {
     const rec = osFindRecord(c.no);
     const title = `No.${escapeHtml(c.no)} ${escapeHtml(rec ? rec.案件名 : (c.caseName || ''))}`;
-    const sub = rec ? [rec.発注元, rec.現場住所].filter(Boolean).join(' / ') : '';
+    const sub = rec ? [formatDisplayText(rec.発注元), rec.現場住所].filter(Boolean).join(' / ') : ''; // 発注元は法人格を省いて表示（02_utils.js）
     const moneyAttrs = `type="text" inputmode="numeric" autocomplete="off" data-case-index="${ci}" style="width:100%; text-align:right;"`;
 
     // 作業日（新規登録のみ。編集は、1日分を開いているため出さない）
@@ -1006,7 +1087,7 @@ function osRenderCaseList() {
     const setLines = c.sets.map((s, si) => `
         <div class="os-set-line">
           <div class="os-set-fields">
-            <label class="os-set-field os-set-wide">
+            <label class="os-set-field">
               <span class="os-field-label">工事内容${c.sets.length > 1 ? `（${si + 1}）` : ''}</span>
               <select data-case-index="${ci}" data-set-index="${si}" data-set-field="content" style="width:100%;">${buildOptionsHtml(contentList, { currentVal: s.content })}</select>
             </label>
@@ -1117,7 +1198,7 @@ function osRenderPicker() {
     <div class="os-cand ${added ? `os-cand-added ${osCaseColorClass(addedIndex)}` : ''}">
       <div class="os-cand-head">
         <div class="os-cand-main">
-          <div class="os-cand-title">No.${escapeHtml(rec.No)} ${escapeHtml(rec.案件名)}<small>${escapeHtml(rec.発注元 || '')}</small></div>
+          <div class="os-cand-title">No.${escapeHtml(rec.No)} ${escapeHtml(rec.案件名)}<small>${escapeHtml(formatDisplayText(rec.発注元))}</small></div>
         </div>
         <button type="button" class="os-add-btn" ${added ? 'disabled' : ''} data-os-action="add-case" data-no="${escapeAttr(rec.No)}">${added ? '追加済' : '追加'}</button>
       </div>

@@ -142,7 +142,8 @@ const Api = {
 
   // ---- 外注費管理（日当制）。GAS側は 13_外注費管理.js ----
   outsourceBootstrap: () => apiCall("outsourceBootstrap"),
-  outsourceMonthList: (month) => apiCall("outsourceMonthList", { month }),
+  // closing=true … 20日締めの期間（前月21日〜当月20日）で取得する。省略は暦月
+  outsourceMonthList: (month, closing) => apiCall("outsourceMonthList", { month, closing: !!closing }),
   outsourceFindDays: (workerId, date) => apiCall("outsourceFindDays", { workerId, date }),
   // 複数の担当者をまとめて確認する（一括登録用）。戻り値：{ byWorker: { 担当者ID: [同じ日の記録...] } }
   outsourceFindDaysBulk: (workerIds, date) => apiCall("outsourceFindDays", { workerIds, date }),
